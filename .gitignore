@@ -5,5 +5,6 @@ script_python
 /front/node_modules
 /front/*/node_modules
 /front/*/dist/*.css
+/front/*/dist/*.css.map
 /front/*/dist/*.html
 /front/*/dist/js
