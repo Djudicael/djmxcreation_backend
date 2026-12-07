@@ -1,5 +1,5 @@
 use app_core::dto::spotlight_dto::SpotlightDto;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -11,7 +11,7 @@ pub struct Spotlight {
     pub project_id: Uuid,
     pub adult: bool,
     pub metadata: Option<Value>,
-    pub created_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
     pub thumbnail: Option<Value>,
 }
 

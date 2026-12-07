@@ -1,7 +1,9 @@
 ﻿[package]
 name = "migration"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [lib]
 name = "migration"
@@ -12,7 +14,10 @@ name = "migration"
 path = "src/main.rs"
 
 [dependencies]
-wasi-pg-client = { workspace = true, features = ["tokio-transport"] }
+wasi-pg-client = { workspace = true, features = [
+    "tokio-transport",
+    "tls-aws-lc-rs",
+] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -40,7 +40,7 @@ For starting, stopping, inspecting, or testing the complete local stack, use
 application servers and provisions an isolated OpenID Connect Hub realm.
 
 - Run all build, test, formatting, linting, and dependency commands in WSL.
-- Use Rust 1.97.1 from `rust-toolchain.toml` and the `wasm32-wasip2` target.
+- Use Rust 1.100.1 from `rust-toolchain.toml` and the `wasm32-wasip3` target.
 - Load `~/.nvm/nvm.sh` before Node/npm commands when nvm is installed.
 - Keep Rust dependency versions centralized in the workspace manifest where practical.
 - Preserve unrelated changes and never replace lockfiles without updating their matching manifests.

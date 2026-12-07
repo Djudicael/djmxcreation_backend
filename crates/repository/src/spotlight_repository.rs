@@ -6,7 +6,7 @@ use app_core::{
 use app_error::Error;
 use async_trait::async_trait;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ impl SpotlightRepository {
             .get_by_name::<Option<Value>>("metadata")
             .map_err(|e| to_error(e, None))?;
 
-        let created_on: DateTime<Utc> = row
+        let created_on: Timestamp = row
             .get_by_name("created_on")
             .map_err(|e| to_error(e, None))?;
 
@@ -55,7 +55,7 @@ impl SpotlightRepository {
 #[async_trait]
 impl ISpotlightRepository for SpotlightRepository {
     async fn add_spotlight(&self, project_id: Uuid) -> Result<SpotlightDto, Error> {
-        let now_utc: DateTime<Utc> = Utc::now();
+        let now_utc = Timestamp::now();
         let sql = "WITH inserted AS (
         INSERT INTO project_spotlight (project_id, created_on)
         VALUES ($1, $2)

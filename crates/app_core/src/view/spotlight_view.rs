@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -12,7 +12,7 @@ pub struct SpotlightView {
     pub project_id: Uuid,
     pub adult: bool,
     pub metadata: Option<MetadataDto>,
-    pub created_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
     pub thumbnail: Option<ContentView>,
 }
 
@@ -22,7 +22,7 @@ impl SpotlightView {
         project_id: Uuid,
         adult: bool,
         metadata: Option<MetadataDto>,
-        created_on: Option<DateTime<Utc>>,
+        created_on: Option<Timestamp>,
         thumbnail: Option<ContentView>,
     ) -> Self {
         Self {

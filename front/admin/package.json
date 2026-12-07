@@ -1,6 +1,6 @@
 {
   "name": "admin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "",
   "main": "index.js",
@@ -19,8 +19,11 @@
   },
   "dependencies": {
     "esbuild": "^0.28.2",
-    "keycloak-js": "^26.2.4",
+    "keycloak-js": "^26.2.5",
     "lit-html": "^3.3.3",
     "quill": "2.0.2"
+  },
+  "overrides": {
+    "minimatch": "^11.0.11"
   }
 }

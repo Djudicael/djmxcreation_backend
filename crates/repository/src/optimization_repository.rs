@@ -272,42 +272,19 @@ impl IMediaProcessing for OptimizationRepository {
                 "Media processing token must contain at least 32 characters".into(),
             ));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let response = reqwest::Client::builder()
-                .timeout(Duration::from_secs(60))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|_| Error::StorageUpload)?
-                .post(format!(
-                    "{}/internal/media/process-due",
-                    url.trim_end_matches('/')
-                ))
-                .header("X-Media-Worker-Key", key)
-                .send()
+        let request = app_http::Request::post(format!(
+            "{}/internal/media/process-due",
+            url.trim_end_matches('/')
+        ))
+        .header("X-Media-Worker-Key", key)
+        .body(app_http::Body::empty())
+        .map_err(|_| Error::StorageUpload)?;
+        app_http::timeout(Duration::from_secs(60), Error::StorageUpload, async {
+            let response = app_http::send(request)
                 .await
                 .map_err(|_| Error::StorageUpload)?;
             Ok(response.status().is_success())
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use wstd::http::{Client, Request, body::Body};
-            let mut client = Client::new();
-            client.set_connect_timeout(Duration::from_secs(5));
-            client.set_first_byte_timeout(Duration::from_secs(60));
-            let request = Request::post(format!(
-                "{}/internal/media/process-due",
-                url.trim_end_matches('/')
-            ))
-            .header("X-Media-Worker-Key", key)
-            .body(Body::empty())
-            .map_err(|_| Error::StorageUpload)?;
-            Ok(client
-                .send(request)
-                .await
-                .map_err(|_| Error::StorageUpload)?
-                .status()
-                .is_success())
-        }
+        })
+        .await
     }
 }

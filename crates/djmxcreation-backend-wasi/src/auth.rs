@@ -13,13 +13,17 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use jsonwebtoken::{
+    Algorithm, DecodingKey, Validation, decode, decode_header,
+    jwk::{AlgorithmParameters, Jwk, JwkSet, KeyAlgorithm},
+};
 use serde::Deserialize;
 use url::Url;
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct OidcConfig {
@@ -88,6 +92,31 @@ fn validate_url(value: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
+/// Parse JWKS entries tolerantly so unsupported or future post-quantum key types
+/// (for example `kty: "AKP"` / `alg: "ML-DSA-65"`) published alongside classical keys
+/// do not break verification during an identity provider's PQC migration.
+fn parse_usable_jwks(raw_keys: Vec<serde_json::Value>) -> JwkSet {
+    let mut keys = Vec::with_capacity(raw_keys.len());
+    for raw in raw_keys {
+        match serde_json::from_value::<Jwk>(raw) {
+            Ok(jwk)
+                if matches!(jwk.algorithm, AlgorithmParameters::Other(_))
+                    || jwk.common.key_algorithm == Some(KeyAlgorithm::UNKNOWN_ALGORITHM) =>
+            {
+                tracing::debug!(
+                    kid = ?jwk.common.key_id,
+                    "skipping unsupported or future post-quantum JWKS entry"
+                );
+            }
+            Ok(jwk) => keys.push(jwk),
+            Err(error) => {
+                tracing::debug!(%error, "skipping unparseable JWKS entry");
+            }
+        }
+    }
+    JwkSet { keys }
+}
+
 #[derive(Default)]
 struct KeyCache {
     keys: Option<JwkSet>,
@@ -100,8 +129,6 @@ pub struct OidcVerifier {
     config: OidcConfig,
     cache: Arc<Mutex<KeyCache>>,
     refresh: Arc<futures::lock::Mutex<()>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    client: reqwest::Client,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +140,11 @@ pub struct AdminIdentity {
 struct Discovery {
     issuer: String,
     jwks_uri: String,
+}
+
+#[derive(Deserialize)]
+struct RawJwkSet {
+    keys: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -168,11 +200,6 @@ impl OidcVerifier {
             config,
             cache: Arc::new(Mutex::new(KeyCache::default())),
             refresh: Arc::new(futures::lock::Mutex::new(())),
-            #[cfg(not(target_arch = "wasm32"))]
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
         })
     }
 
@@ -195,51 +222,28 @@ impl OidcVerifier {
             jwks_url.origin() == issuer_url.origin(),
             "JWKS must use the issuer origin"
         );
-        let keys: JwkSet = serde_json::from_slice(&self.get_document(&discovery.jwks_uri).await?)?;
+        let raw_keys: RawJwkSet =
+            serde_json::from_slice(&self.get_document(&discovery.jwks_uri).await?)?;
+        let keys = parse_usable_jwks(raw_keys.keys);
         anyhow::ensure!(!keys.keys.is_empty(), "empty JWKS");
         Ok(keys)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn get_document(&self, url: &str) -> anyhow::Result<Vec<u8>> {
-        let mut response = self.client.get(url).send().await?;
-        anyhow::ensure!(response.status().is_success(), "OIDC endpoint failed");
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            anyhow::ensure!(
-                bytes.len() + chunk.len() <= MAX_DOCUMENT_BYTES,
-                "OIDC document too large"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    async fn get_document(&self, url: &str) -> anyhow::Result<Vec<u8>> {
-        use wstd::http::{
-            Client, Request,
-            body::{Body, util::BodyExt},
-        };
-        let mut client = Client::new();
-        client.set_connect_timeout(Duration::from_secs(5));
-        client.set_first_byte_timeout(Duration::from_secs(5));
-        client.set_between_bytes_timeout(Duration::from_secs(5));
-        let request = Request::get(url).body(Body::empty())?;
-        let response = client.send(request).await?;
-        anyhow::ensure!(response.status().is_success(), "OIDC endpoint failed");
-        let mut body = response.into_body().into_boxed_body();
-        let mut bytes = Vec::new();
-        while let Some(frame) = body.frame().await {
-            if let Ok(chunk) = frame?.into_data() {
-                anyhow::ensure!(
-                    bytes.len() + chunk.len() <= MAX_DOCUMENT_BYTES,
-                    "OIDC document too large"
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-        }
-        Ok(bytes)
+        let request = app_http::Request::get(url).body(app_http::Body::empty())?;
+        app_http::timeout(
+            FETCH_TIMEOUT,
+            anyhow::anyhow!("OIDC document request timed out"),
+            async {
+                let response = app_http::send(request).await?;
+                anyhow::ensure!(response.status().is_success(), "OIDC endpoint failed");
+                let body = app_http::read_body(response, MAX_DOCUMENT_BYTES)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("OIDC document too large"))?;
+                Ok(body.to_vec())
+            },
+        )
+        .await
     }
 
     pub async fn verify(&self, token: &str) -> Result<Option<AdminIdentity>, AuthError> {
@@ -297,16 +301,14 @@ impl OidcVerifier {
                 .and_then(|keys| keys.find(kid))
                 .ok_or(AuthError::Unauthorized)?;
             let expected_alg = if header.alg == Algorithm::RS256 {
-                jsonwebtoken::jwk::KeyAlgorithm::RS256
+                KeyAlgorithm::RS256
             } else {
-                jsonwebtoken::jwk::KeyAlgorithm::EdDSA
+                KeyAlgorithm::EdDSA
             };
             match (&jwk.algorithm, header.alg) {
-                (jsonwebtoken::jwk::AlgorithmParameters::RSA(_), Algorithm::RS256) => {}
-                (
-                    jsonwebtoken::jwk::AlgorithmParameters::OctetKeyPair(parameters),
-                    Algorithm::EdDSA,
-                ) if parameters.curve == jsonwebtoken::jwk::EllipticCurve::Ed25519 => {}
+                (AlgorithmParameters::RSA(_), Algorithm::RS256) => {}
+                (AlgorithmParameters::OctetKeyPair(parameters), Algorithm::EdDSA)
+                    if parameters.curve == jsonwebtoken::jwk::EllipticCurve::Ed25519 => {}
                 _ => return Err(AuthError::Unauthorized),
             }
             if jwk

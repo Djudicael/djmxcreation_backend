@@ -1,5 +1,5 @@
 use app_core::dto::{project_content_dto::ProjectContentDto, project_dto::ProjectDto};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -12,8 +12,8 @@ pub struct Project {
     pub description: Option<Value>,
     pub visible: bool,
     pub adult: bool,
-    pub created_on: Option<DateTime<Utc>>,
-    pub updated_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
+    pub updated_on: Option<Timestamp>,
     pub contents: Vec<Value>,
     pub thumbnail_content: Option<Value>,
 }
@@ -58,12 +58,12 @@ impl Project {
         self
     }
 
-    pub fn created_on(mut self, created_on: Option<DateTime<Utc>>) -> Self {
+    pub fn created_on(mut self, created_on: Option<Timestamp>) -> Self {
         self.created_on = created_on;
         self
     }
 
-    pub fn updated_on(mut self, updated_on: Option<DateTime<Utc>>) -> Self {
+    pub fn updated_on(mut self, updated_on: Option<Timestamp>) -> Self {
         self.updated_on = updated_on;
         self
     }

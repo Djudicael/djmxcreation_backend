@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::{content_dto::ContentDto, metadata_dto::MetadataDto};
@@ -9,8 +9,8 @@ pub struct ProjectWithThumbnailDto {
     pub metadata: Option<MetadataDto>,
     pub visible: bool,
     pub adult: bool,
-    pub created_on: Option<DateTime<Utc>>,
-    pub updated_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
+    pub updated_on: Option<Timestamp>,
     pub thumbnail: Option<ContentDto>,
 }
 
@@ -20,8 +20,8 @@ impl ProjectWithThumbnailDto {
         metadata: Option<MetadataDto>,
         visible: bool,
         adult: bool,
-        created_on: Option<DateTime<Utc>>,
-        updated_on: Option<DateTime<Utc>>,
+        created_on: Option<Timestamp>,
+        updated_on: Option<Timestamp>,
         thumbnail: Option<ContentDto>,
     ) -> Self {
         Self {

@@ -1,5 +1,5 @@
 use app_core::dto::project_content_dto::ProjectContentDto;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -11,7 +11,7 @@ pub struct ProjectContent {
     id: Option<Uuid>,
     project_id: Uuid,
     content: Option<Value>,
-    created_on: Option<DateTime<Utc>>,
+    created_on: Option<Timestamp>,
 }
 
 impl ProjectContent {
@@ -19,7 +19,7 @@ impl ProjectContent {
         id: Option<Uuid>,
         project_id: Uuid,
         content: Option<Value>,
-        created_on: Option<DateTime<Utc>>,
+        created_on: Option<Timestamp>,
     ) -> Self {
         Self {
             id,

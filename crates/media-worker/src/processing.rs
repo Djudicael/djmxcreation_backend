@@ -20,7 +20,7 @@ pub struct Variant {
     pub webp: Option<EncodedImage>,
 }
 
-/// Pure Rust, single-threaded and filesystem-free, including on wasm32-wasip2.
+/// Pure Rust, single-threaded and filesystem-free, including on wasm32-wasip3.
 pub fn resize(bytes: &[u8], target: u32) -> Result<Variant, String> {
     if bytes.len() > 32 * 1024 * 1024 || !WIDTHS.contains(&target) {
         return Err("Image input exceeds processing limits".into());

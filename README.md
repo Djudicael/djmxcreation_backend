@@ -2,7 +2,7 @@
 
 A Rust API, public portfolio, and administration interface for managing a personal
 art portfolio. The backend and frontend asset server support native execution and
-WASI `wasm32-wasip2` HTTP components.
+WASI 0.3 (`wasm32-wasip3`) HTTP components.
 
 Deployments connect to PostgreSQL, an S3-compatible object store such as RustFS,
 and an OpenID Connect identity provider.
@@ -25,7 +25,7 @@ database, and private signing keys are not required to deploy DJMXCreation.
 
 | Service | Deployment responsibility |
 | --- | --- |
-| PostgreSQL | Provision a database and application credentials; apply the versioned migrations before starting the API. |
+| PostgreSQL | Provision a database and application credentials; apply the versioned migrations before starting the API. Use PostgreSQL 18+ (OpenSSL 3.5+) with TLS 1.3 and `ssl_groups` for post-quantum `X25519MLKEM768` connections. |
 | S3-compatible storage | Provision a bucket and credentials. The API must reach the endpoint, and browsers must reach the returned presigned media URLs. |
 | OpenID Connect provider | Expose Keycloak-compatible realm endpoints for the browser adapter; configure a public PKCE client, exact callback/logout URLs, API audience, and administrator role as described in [Security](#security). |
 | HTTP hosting | Host the API and both frontend applications, configure public HTTPS addresses, and supply application settings/secrets through the deployment environment. |
@@ -92,16 +92,16 @@ Choose either:
 - **Native hosting:** run the API binary under your service supervisor. Serve the
   built admin and portfolio assets with an HTTP server configured to return
   `index.html` for application routes such as `/projects/:id`.
-- **WASI hosting:** deploy the API and frontend components on a compatible WASI
+- **WASI hosting:** deploy the API and frontend components on a compatible WASI 0.3
   HTTP host. Run two frontend instances with `FRONTEND_APP=admin` and
   `FRONTEND_APP=portfolio`. The API host needs outbound HTTP/network access to the
   issuer/JWKS, storage, and PostgreSQL.
 
-For example, with Wasmtime 50 and the API release artifact, after supplying the
+For example, with Wasmtime 48+ and the API release artifact, after supplying the
 API environment:
 
 ```bash
-wasmtime serve -W component-model-async=y -S cli=y -S p3=y -S inherit-env=y -S inherit-network=y -S tcp=y -S allow-ip-name-lookup=y --addr 127.0.0.1:8081 djmxcreation-backend-wasip2.wasm
+wasmtime serve -W component-model-async=y -S cli=y -S p3=y -S inherit-env=y -S inherit-network=y -S tcp=y -S allow-ip-name-lookup=y --addr 127.0.0.1:8081 djmxcreation-backend-wasip3.wasm
 ```
 
 This example listens behind an HTTPS gateway; adapt host permissions, routing,
@@ -172,8 +172,10 @@ Media downloads use presigned URLs directly from storage.
 
 | Crate | Role |
 | --- | --- |
-| `djmxcreation-backend-wasi` | Axum API: native binary and WASI HTTP component |
-| `djmxcreation-frontend-wasi` (`crates/frontend-wasi`) | Native/WASI server embedding both built frontends |
+| `djmxcreation-backend-wasi` | Axum API: native binary and WASI 0.3 HTTP component |
+| `djmxcreation-frontend-wasi` (`crates/frontend-wasi`) | Native/WASI 0.3 server embedding both built frontends |
+| `djmxcreation-media-worker` (`crates/media-worker`) | Optional image-optimization worker (native and WASI 0.3) |
+| `app-http` | Shared HTTP and timer runtime adapter (`wasip3` on WASI, `reqwest`/`tokio` natively) |
 | `dev-server` | Rust stack CLI, local proxies, Hub provisioning, and HTTP checks |
 | `app-service` | Business logic |
 | `repository` | PostgreSQL via `wasi-pg-client`; S3 via `aws-sdk-s3` |
@@ -266,7 +268,7 @@ for build environment precedence.
 
 ## Builds and tests
 
-Building from source requires Rust 1.97.1 and the `wasm32-wasip2` target from
+Building from source requires Rust 1.100.1 and the `wasm32-wasip3` target from
 [rust-toolchain.toml](rust-toolchain.toml), plus Node.js/npm (CI uses Node.js 22).
 Run contributor build/test commands on Linux or in WSL on Windows.
 
@@ -285,20 +287,22 @@ npm run build
 cargo build --locked -p djmxcreation-backend-wasi --bin djmxcreation-backend-wasi
 cargo build --locked --workspace
 
-# WASI Preview 2 components.
-rustup target add wasm32-wasip2
-cargo build --locked --profile wasi-release --target wasm32-wasip2 -p djmxcreation-backend-wasi -p djmxcreation-frontend-wasi --lib
+# WASI 0.3 components.
+rustup target add wasm32-wasip3
+cargo build --locked --profile wasi-release --target wasm32-wasip3 -p djmxcreation-backend-wasi -p djmxcreation-frontend-wasi -p djmxcreation-media-worker --lib
 ```
 
 | Artifact | Path |
 | --- | --- |
 | Native API, debug | `target/debug/djmxcreation-backend-wasi` |
 | Native API, release (build with `--release`) | `target/release/djmxcreation-backend-wasi` |
-| WASI API | `target/wasm32-wasip2/wasi-release/djmxcreation_backend_wasi.wasm` |
-| WASI frontend | `target/wasm32-wasip2/wasi-release/djmxcreation_frontend_wasi.wasm` |
+| WASI 0.3 API | `target/wasm32-wasip3/wasi-release/djmxcreation_backend_wasi.wasm` |
+| WASI 0.3 frontend | `target/wasm32-wasip3/wasi-release/djmxcreation_frontend_wasi.wasm` |
+| WASI 0.3 media worker | `target/wasm32-wasip3/wasi-release/djmxcreation_media_worker.wasm` |
 
 Use the `wasi-release` profile declared in `Cargo.toml` for WASI builds. The API
-exports a wstd/Axum HTTP entry point and uses WASI HTTP for S3 requests.
+exports a WASI 0.3 (`wasip3`) HTTP entry point backed by Axum and uses `app-http`
+over `wasi:http` for OIDC discovery and S3 requests.
 
 Run repository checks on Linux/WSL with Podman available for integration tests:
 
@@ -308,6 +312,7 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --target wasm32-wasip3 -p djmxcreation-backend-wasi -p djmxcreation-frontend-wasi -p djmxcreation-media-worker -p app-http --lib -- -D warnings
 ```
 
 After starting the [local development stack](#local-development), its HTTP and
@@ -325,12 +330,13 @@ replacement, deletion, profile/photo edits, public contact links, mobile navigat
 and sign-out. They remove test projects and restore the original profile/contact
 content.
 
-CI builds frontend assets before Rust checks and validates both WASI components.
-Tagged releases package the native API, both WASI components, and frontend assets:
+CI builds frontend assets before Rust checks and validates all WASI 0.3 components.
+Tagged releases package the native API, WASI 0.3 components, and frontend assets:
 see [CI](.github/workflows/ci.yml) and [release automation](.github/workflows/release.yml).
 
 ```bash
 cargo audit
+cargo deny --locked check advisories bans licenses sources
 npm --prefix front audit
 npm --prefix front/admin audit
 npm --prefix front/portfolio audit
@@ -338,13 +344,14 @@ npm --prefix front/portfolio audit
 
 ## Local development
 
-The optional Rust `dev-server` CLI builds and launches an isolated development
-stack containing the Hub, API, both frontends, PostgreSQL, and RustFS. This workflow
-builds a Hub checkout and provisions test users; it is independent of deployment
-against an externally hosted identity provider.
+The optional Rust `dev-server` CLI launches an isolated development stack
+containing the Hub, API, both frontends, PostgreSQL, and RustFS. In WASI mode it
+downloads and verifies the OpenID Connect WASI Hub release components by default
+and provisions test users; it is independent of deployment against an externally
+hosted identity provider.
 
-See the [local stack guide](crates/dev-server/README.md) for prerequisites, source
-checkout configuration, generated development credentials, URLs, and lifecycle
+See the [local stack guide](crates/dev-server/README.md) for prerequisites, release
+and checkout configuration, generated development credentials, URLs, and lifecycle
 commands. For frontend-only development, see [front/README.md](front/README.md).
 
 ```bash
@@ -372,6 +379,15 @@ pagination must use `visible=true`; requests for hidden project details return
 404. A malformed or invalid supplied bearer token returns 401, a valid token
 without the admin role returns 403 on administrative operations, and an
 unavailable discovery/JWKS endpoint returns 503 when keys must be refreshed.
+
+### Post-quantum cryptography (PQC)
+
+DJMXCreation follows the [Rust Foundation post-quantum cryptography guidance](https://rustfoundation.org/media/rust-post-quantum-cryptography-and-you/):
+
+- **PostgreSQL TLS**: `wasi-pg-client` defaults to `sslmode=verify-full` and prefers hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768`) in both runtimes (`rustls 0.23.48+` with `aws-lc-rs` and `prefer-post-quantum` natively; `rustls-pure` with `ml-kem` on `wasm32-wasip3`). For end-to-end post-quantum database connections, deploy **PostgreSQL 18+** built with **OpenSSL 3.5+**, enable TLS 1.3 (`ssl = on`, `ssl_min_protocol_version = 'TLSv1.3'`, `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`), and present **ECDSA (P-256/P-384) or Ed25519** server certificates (required by `rustls-pure` in WASI components).
+- **Outbound HTTPS and object storage**: Native binaries use `reqwest 0.13` and `aws-sdk-s3` over `rustls 0.23.48+` + `aws-lc-rs` (`X25519MLKEM768` preferred by default). WASI 0.3 components delegate outbound HTTP TLS to the WASI host runtime; deploy on a host and behind an HTTPS gateway that prefer TLS 1.3 `X25519MLKEM768` (OpenSSL 3.5+ or `rustls 0.23.48+`).
+- **OIDC JWKS migration readiness**: JWKS parsing skips unknown or unsupported key entries (such as future `ML-DSA` keys) instead of failing the entire key set, while strictly binding every usable key to its declared `alg`.
+- **CI enforcement**: [deny.toml](deny.toml) bans `ring` (which lacks PQC support), and [CI](.github/workflows/ci.yml) verifies `rustls >= 0.23.48` with `prefer-post-quantum` natively, `rustls-pure` + `ml-kem` on `wasm32-wasip3`, and zero `native-tls`/`openssl-sys` in production crates.
 
 ### Configure the Hub and the applications
 
@@ -413,7 +429,7 @@ upstream code changes, requiring a compatibility review during upgrades.
 
 The backend must reach the public issuer and its same-origin JWKS URL. Inside
 containers, `localhost` refers to the container; use a reachable HTTPS Hub hostname.
-Native discovery/JWKS requests do not follow redirects. Keys are cached for five
+Discovery/JWKS requests do not follow redirects. Keys are cached for five
 minutes; unknown key IDs trigger at most one refresh per thirty seconds, so allow
 that interval when rotating keys and retain old signing keys until issued tokens
 expire. WASI runtimes that instantiate a new component for each request may fetch
@@ -422,9 +438,9 @@ required. Offline JWT validation does not check session revocation on each reque
 revoked sessions stop token renewal, while issued access tokens remain valid until
 expiry. This integration accepts bearer access tokens, not API keys or Basic Auth.
 
-Run `cargo audit` and the three frontend npm audits when updating dependencies;
-review remaining advisories rather than treating a successful build as a security
-audit. See [Builds and tests](#builds-and-tests) for commands.
+Run `cargo audit`, `cargo deny`, and the three frontend npm audits when updating
+dependencies; review remaining advisories rather than treating a successful build
+as a security audit. See [Builds and tests](#builds-and-tests) for commands.
 
 ## Remaining work
 
@@ -438,8 +454,10 @@ audit. See [Builds and tests](#builds-and-tests) for commands.
 ```text
 djmxcreation_backend/
 ├── crates/
-│   ├── djmxcreation-backend-wasi/  # Native API + WASI HTTP component
+│   ├── djmxcreation-backend-wasi/  # Native API + WASI 0.3 HTTP component
 │   ├── frontend-wasi/             # Embedded admin/portfolio asset server
+│   ├── media-worker/              # Optional image-optimization worker
+│   ├── app-http/                  # Shared HTTP/timer runtime adapter
 │   ├── dev-server/                # Rust stack CLI and proxies
 │   ├── app-service/               # Business logic
 │   ├── repository/                # PostgreSQL + S3 access
@@ -457,5 +475,6 @@ djmxcreation_backend/
 ├── .agents/skills/                # Repository agent skills
 ├── .github/workflows/             # CI and release automation
 ├── .env.template                  # Standalone API configuration example
+├── deny.toml                      # Cargo dependency security/license policy
 └── rust-toolchain.toml            # Rust and WASI target pin
 ```

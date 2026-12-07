@@ -1,7 +1,7 @@
 version: "3"
 services:
   postgres:
-    image: "docker.io/library/postgres:latest"
+    image: "docker.io/library/postgres:18"
     hostname: postgres
     environment:
       POSTGRES_USER: postgres
@@ -10,6 +10,6 @@ services:
     # env_file:
     #   - database.env # configure postgres
     # volumes:
-    #   - ./database-data:/var/lib/postgresql/data/
+    #   - ./database-data:/var/lib/postgresql
     ports:
       - "127.0.0.1:5432:5432"

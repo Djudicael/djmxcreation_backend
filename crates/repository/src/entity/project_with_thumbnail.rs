@@ -1,5 +1,5 @@
 use app_core::dto::{project_dto::ProjectDto, project_with_thumbnail_dto::ProjectWithThumbnailDto};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -9,13 +9,13 @@ use super::{value_to_content, value_to_metadata};
 pub struct ProjectWithThumbnail {
     pub id: Option<Uuid>,
     pub metadata: Option<Value>,
-    pub created_on: DateTime<Utc>,
-    pub updated_on: Option<DateTime<Utc>>,
+    pub created_on: Timestamp,
+    pub updated_on: Option<Timestamp>,
     pub description: Option<serde_json::Value>,
     pub visible: bool,
     pub adult: bool,
     pub thumbnail_content: Option<Value>,
-    pub thumbnail_created_on: Option<DateTime<Utc>>,
+    pub thumbnail_created_on: Option<Timestamp>,
 }
 
 impl From<ProjectWithThumbnail> for ProjectWithThumbnailDto {

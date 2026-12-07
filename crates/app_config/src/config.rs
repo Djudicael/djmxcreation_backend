@@ -4,7 +4,6 @@ use crate::{
     config_error::ConfigError, database_configuration::DatabaseConfiguration,
     storage_configuration::StorageConfiguration,
 };
-use dotenv::dotenv;
 
 #[derive(Default)]
 pub struct Config {
@@ -21,7 +20,8 @@ impl Config {
     /// Primary: `DATABASE_URL` env var.
     /// Fallback: `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD` (for backward compat).
     pub fn from_env() -> Result<Self, ConfigError> {
-        dotenv().ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = dotenvy::dotenv();
 
         // ── Database ────────────────────────────────────────────────────────
         let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {

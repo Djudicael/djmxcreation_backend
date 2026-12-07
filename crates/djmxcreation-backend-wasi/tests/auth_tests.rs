@@ -173,7 +173,79 @@ async fn accepts_hub_rs256_tokens_and_rejects_symmetric_algorithm_confusion() {
     let token = jsonwebtoken::encode(
         &header,
         &hub.claims(),
-        &jsonwebtoken::EncodingKey::from_secret(b"not-an-asymmetric-key"),
+        &jsonwebtoken::EncodingKey::from_secret(b"not-an-asymmetric-key-padded-to-32-bytes")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        hub.verifier().verify(&token).await,
+        Err(AuthError::Unauthorized)
+    ));
+}
+
+#[tokio::test]
+async fn skips_unusable_and_post_quantum_jwks_keys_while_validating_supported_keys() {
+    let hub = Hub::start().await;
+    // Publish a post-quantum ML-DSA key alongside the classical Ed25519 key.
+    hub.keys.write().unwrap()["keys"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({
+                "kty": "AKP",
+                "alg": "ML-DSA-65",
+                "kid": "hub-mldsa",
+                "use": "sig",
+                "pub": "AAAA"
+            }),
+        );
+    let verifier = hub.verifier();
+    assert_eq!(
+        verifier
+            .verify(&hub.token())
+            .await
+            .unwrap()
+            .unwrap()
+            .subject,
+        "test-admin"
+    );
+    // Tokens targeting the skipped key must still be rejected.
+    assert!(matches!(
+        verifier.verify(&sign(&hub.claims(), "hub-mldsa")).await,
+        Err(AuthError::Unauthorized)
+    ));
+
+    // A JWKS containing only unsupported keys must fail closed.
+    hub.keys.write().unwrap()["keys"] = json!([
+        {
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "kid": "hub-mldsa",
+            "use": "sig",
+            "pub": "AAAA"
+        }
+    ]);
+    assert!(matches!(
+        hub.verifier().verify(&hub.token()).await,
+        Err(AuthError::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn rejects_jwk_declared_algorithm_mismatch() {
+    let hub = Hub::start().await;
+    let mut rsa_jwks: serde_json::Value =
+        serde_json::from_str(include_str!("support/test-rsa-jwks.json")).unwrap();
+    rsa_jwks["keys"][0]["alg"] = json!("RS384");
+    *hub.keys.write().unwrap() = rsa_jwks;
+
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+    header.kid = Some("hub-rsa".into());
+    let token = jsonwebtoken::encode(
+        &header,
+        &hub.claims(),
+        &jsonwebtoken::EncodingKey::from_rsa_der(include_bytes!("support/test-rsa.der")),
     )
     .unwrap();
     assert!(matches!(

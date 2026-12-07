@@ -57,7 +57,7 @@ async fn durable_pipeline_fallback_leases_and_deletion() {
             .port();
         let component = std::env::var("DJMX_MEDIA_COMPONENT").unwrap_or_else(|_| {
             format!(
-                "{}/../../target/wasm32-wasip2/wasi-release/djmxcreation_media_worker.wasm",
+                "{}/../../target/wasm32-wasip3/wasi-release/djmxcreation_media_worker.wasm",
                 env!("CARGO_MANIFEST_DIR")
             )
         });

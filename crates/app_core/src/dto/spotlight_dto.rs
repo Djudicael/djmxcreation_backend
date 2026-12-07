@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::{content_dto::ContentDto, metadata_dto::MetadataDto};
@@ -9,7 +9,7 @@ pub struct SpotlightDto {
     pub project_id: Uuid,
     pub adult: bool,
     pub metadata: Option<MetadataDto>,
-    pub created_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
     pub thumbnail: Option<ContentDto>,
 }
 
@@ -45,7 +45,7 @@ impl SpotlightDto {
         self
     }
 
-    pub fn created_on(mut self, created_on: Option<DateTime<Utc>>) -> Self {
+    pub fn created_on(mut self, created_on: Option<Timestamp>) -> Self {
         self.created_on = created_on;
         self
     }

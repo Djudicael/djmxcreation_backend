@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+/// Session-level PostgreSQL advisory lock key serializing concurrent migration runs ("djmxmigr").
+const MIGRATION_ADVISORY_LOCK_KEY: i64 = 0x646a_6d78_6d69_6772;
+
 fn parse_migration_version(name: &str) -> anyhow::Result<u32> {
     name.split_once('_')
         .and_then(|(prefix, _)| prefix.strip_prefix('V'))
@@ -42,22 +45,10 @@ fn migration_sort_key(name: &str) -> anyhow::Result<(u32, String)> {
     Ok((parse_migration_version(name)?, name.to_string()))
 }
 
-/// Run all SQL migration files from `sql/migrations/` against the given database URL.
-///
-/// Files are sorted by their `V<number>__` prefix (V1, V2, ..., V10, ...).
-/// Already-applied migrations are tracked in a `_migrations` table and skipped.
-pub async fn run_migrations(database_url: &str) -> anyhow::Result<()> {
-    let config = wasi_pg_client::Config::from_uri(database_url)?;
-    let mut conn = wasi_pg_client::Connection::connect(&config).await?;
-
-    let migrations_dir = Path::new("sql/migrations");
-    if !migrations_dir.exists() {
-        anyhow::bail!(
-            "migrations directory not found: {}",
-            migrations_dir.display()
-        );
-    }
-
+async fn apply_migrations_locked(
+    conn: &mut wasi_pg_client::Connection,
+    migrations_dir: &Path,
+) -> anyhow::Result<()> {
     conn.query(
         r#"
         CREATE TABLE IF NOT EXISTS _migrations (
@@ -107,18 +98,68 @@ pub async fn run_migrations(database_url: &str) -> anyhow::Result<()> {
         let sql = fs::read_to_string(&path)?;
 
         tracing::info!("apply {filename}");
-        conn.batch_execute(&sql)
-            .await
-            .map_err(|e| anyhow::anyhow!("failed to apply {}: {}", filename, e))?;
+        conn.execute("BEGIN").await?;
+        let apply_result: anyhow::Result<()> = async {
+            conn.batch_execute(&sql)
+                .await
+                .map_err(|e| anyhow::anyhow!("failed to apply {}: {}", filename, e))?;
 
-        conn.execute_params(
-            "INSERT INTO _migrations (filename) VALUES ($1)",
-            &[&filename],
-        )
-        .await?;
+            conn.execute_params(
+                "INSERT INTO _migrations (filename) VALUES ($1)",
+                &[&filename],
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
 
-        tracing::info!("applied {filename} ok");
+        match apply_result {
+            Ok(()) => {
+                conn.execute("COMMIT").await?;
+                tracing::info!("applied {filename} ok");
+            }
+            Err(err) => {
+                let _ = conn.execute("ROLLBACK").await;
+                return Err(err);
+            }
+        }
     }
+
+    Ok(())
+}
+
+/// Run all SQL migration files from `sql/migrations/` against the given database URL.
+///
+/// Files are sorted by their `V<number>__` prefix (V1, V2, ..., V10, ...).
+/// Concurrent migration runners are serialized with a PostgreSQL advisory lock,
+/// and each migration is applied transactionally alongside its `_migrations` row.
+pub async fn run_migrations(database_url: &str) -> anyhow::Result<()> {
+    let migrations_dir = Path::new("sql/migrations");
+    if !migrations_dir.exists() {
+        anyhow::bail!(
+            "migrations directory not found: {}",
+            migrations_dir.display()
+        );
+    }
+
+    let config = wasi_pg_client::Config::from_uri(database_url)?;
+    let mut conn = wasi_pg_client::Connection::connect(&config).await?;
+
+    conn.execute("SET lock_timeout = '30s'").await?;
+    conn.query_params(
+        "SELECT pg_advisory_lock($1)",
+        &[&MIGRATION_ADVISORY_LOCK_KEY],
+    )
+    .await?;
+
+    let result = apply_migrations_locked(&mut conn, migrations_dir).await;
+    let _ = conn
+        .query_params(
+            "SELECT pg_advisory_unlock($1)",
+            &[&MIGRATION_ADVISORY_LOCK_KEY],
+        )
+        .await;
+    result?;
 
     tracing::info!("migrations complete");
     Ok(())

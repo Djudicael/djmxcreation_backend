@@ -11,7 +11,7 @@ use app_core::{
 use app_error::Error;
 use async_trait::async_trait;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use uuid::Uuid;
@@ -42,14 +42,14 @@ fn col<T: wasi_pg_client::types::FromSql>(row: &Row, col_name: &str) -> Result<T
     row.get_by_name(col_name).map_err(|e| to_error(e, None))
 }
 
-/// Extract an optional `DateTime<Utc>` column.
-fn timestamp_opt(row: &Row, col_name: &str) -> Result<Option<DateTime<Utc>>, Error> {
-    row.get_by_name::<Option<DateTime<Utc>>>(col_name)
+/// Extract an optional `Timestamp` column.
+fn timestamp_opt(row: &Row, col_name: &str) -> Result<Option<Timestamp>, Error> {
+    row.get_by_name::<Option<Timestamp>>(col_name)
         .map_err(|e| to_error(e, None))
 }
 
-/// Extract a required `DateTime<Utc>` column.
-fn timestamp(row: &Row, col_name: &str) -> Result<DateTime<Utc>, Error> {
+/// Extract a required `Timestamp` column.
+fn timestamp(row: &Row, col_name: &str) -> Result<Timestamp, Error> {
     row.get_by_name(col_name).map_err(|e| to_error(e, None))
 }
 
@@ -119,7 +119,7 @@ impl ProjectRepository {
 impl IProjectRepository for ProjectRepository {
     async fn create(&self, metadata: &MetadataDto) -> Result<ProjectDto, Error> {
         let metadata_json = json!(metadata);
-        let now_utc: DateTime<Utc> = Utc::now();
+        let now_utc = Timestamp::now();
         let sql = "INSERT INTO project (metadata, created_on, visible, adult) VALUES ($1, $2, $3, $4) RETURNING *";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
@@ -154,7 +154,7 @@ impl IProjectRepository for ProjectRepository {
         content: &ContentDto,
     ) -> Result<ProjectContentDto, Error> {
         let content_json = json!(content);
-        let now_utc: DateTime<Utc> = Utc::now();
+        let now_utc = Timestamp::now();
         let sql = "INSERT INTO project_content(project_id, content, created_on) VALUES($1, $2, $3) RETURNING *";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
@@ -194,7 +194,7 @@ impl IProjectRepository for ProjectRepository {
         thumbnail: &ContentDto,
     ) -> Result<ProjectContentDto, Error> {
         let thumbnail_json = json!(thumbnail);
-        let now_utc: DateTime<Utc> = Utc::now();
+        let now_utc = Timestamp::now();
         let sql = "INSERT INTO project_content_thumbnail (content, project_id, created_on)
         VALUES ($1, $2, $3)
         ON CONFLICT (project_id) DO UPDATE
@@ -372,7 +372,7 @@ impl IProjectRepository for ProjectRepository {
         project_id: Uuid,
         project: &ProjectDto,
     ) -> Result<(), Error> {
-        let now_utc: DateTime<Utc> = Utc::now();
+        let now_utc = Timestamp::now();
         let metadata_json = json!(&project.metadata);
 
         let sql = "UPDATE project SET description = $1, metadata = $2, visible = $3, adult= $4, updated_on = $5 WHERE id = $6";

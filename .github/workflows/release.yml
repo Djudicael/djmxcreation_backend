@@ -3,13 +3,17 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      PACKAGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('manual-{0}', github.run_number) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -31,23 +35,100 @@ jobs:
           npm --prefix front/portfolio ci
           npm run build
           tar -czf djmxcreation-frontend.tar.gz front/admin/dist front/portfolio/dist
-      - name: Build backend artifacts
+      - name: Build backend and WASI 0.3 artifacts
         run: |
           cargo build --locked --release -p djmxcreation-backend-wasi --bin djmxcreation-backend-wasi
-          cargo build --locked --profile wasi-release --target wasm32-wasip2 -p djmxcreation-backend-wasi -p djmxcreation-frontend-wasi -p djmxcreation-media-worker --lib
+          cargo build --locked --profile wasi-release --target wasm32-wasip3 -p djmxcreation-backend-wasi -p djmxcreation-frontend-wasi -p djmxcreation-media-worker --lib
           cp target/release/djmxcreation-backend-wasi djmxcreation-backend-linux-x86_64
-          cp target/wasm32-wasip2/wasi-release/djmxcreation_backend_wasi.wasm djmxcreation-backend-wasip2.wasm
-          cp target/wasm32-wasip2/wasi-release/djmxcreation_frontend_wasi.wasm djmxcreation-frontend-wasip2.wasm
-          cp target/wasm32-wasip2/wasi-release/djmxcreation_media_worker.wasm djmxcreation-media-worker-wasip2.wasm
+          cp target/wasm32-wasip3/wasi-release/djmxcreation_backend_wasi.wasm djmxcreation-backend-wasip3.wasm
+          cp target/wasm32-wasip3/wasi-release/djmxcreation_frontend_wasi.wasm djmxcreation-frontend-wasip3.wasm
+          cp target/wasm32-wasip3/wasi-release/djmxcreation_media_worker.wasm djmxcreation-media-worker-wasip3.wasm
+          sha256sum \
+            djmxcreation-frontend.tar.gz \
+            djmxcreation-backend-linux-x86_64 \
+            djmxcreation-backend-wasip3.wasm \
+            djmxcreation-frontend-wasip3.wasm \
+            djmxcreation-media-worker-wasip3.wasm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload release workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: djmxcreation-release-${{ env.PACKAGE_VERSION }}
+          path: |
+            SHA256SUMS.txt
+            djmxcreation-frontend.tar.gz
+            djmxcreation-backend-linux-x86_64
+            djmxcreation-backend-wasip3.wasm
+            djmxcreation-frontend-wasip3.wasm
+            djmxcreation-media-worker-wasip3.wasm
+          if-no-files-found: error
       - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "${GITHUB_REF_NAME}"
+          SHA256SUMS.txt
           djmxcreation-frontend.tar.gz
           djmxcreation-backend-linux-x86_64
-          djmxcreation-backend-wasip2.wasm
-          djmxcreation-frontend-wasip2.wasm
-          djmxcreation-media-worker-wasip2.wasm
+          djmxcreation-backend-wasip3.wasm
+          djmxcreation-frontend-wasip3.wasm
+          djmxcreation-media-worker-wasip3.wasm
           --generate-notes
           --verify-tag
+      - name: Install wkg 0.16.3
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/bytecodealliance/wasm-pkg-tools/releases/download/v0.16.3/wkg-x86_64-unknown-linux-gnu -o "$HOME/.local/bin/wkg"
+          echo "6ab856bc447325e3ced12708af76357f31f8d4222208e2ae27371233dcb3a5f1  $HOME/.local/bin/wkg" | sha256sum --check
+          chmod +x "$HOME/.local/bin/wkg"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Publish WASI 0.3 components to GitHub Container Registry (GHCR)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          WKG_OCI_USERNAME: ${{ github.actor }}
+          WKG_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_FULL: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          OWNER=$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
+          SOURCE_URL="https://github.com/${REPO_FULL}"
+
+          TAGS=("${PACKAGE_VERSION}")
+          if [[ "${PACKAGE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TAGS+=("${PACKAGE_VERSION#v}" "latest")
+          fi
+
+          push_component() {
+            local name="$1"
+            local file="$2"
+            local desc="$3"
+            for tag in "${TAGS[@]}"; do
+              echo "Pushing ghcr.io/${OWNER}/${name}:${tag}..."
+              wkg oci push \
+                --annotation "org.opencontainers.image.source=${SOURCE_URL}" \
+                --annotation "org.opencontainers.image.revision=${COMMIT_SHA}" \
+                --annotation "org.opencontainers.image.version=${PACKAGE_VERSION}" \
+                --annotation "org.opencontainers.image.description=${desc}" \
+                "ghcr.io/${OWNER}/${name}:${tag}" \
+                "${file}"
+            done
+          }
+
+          push_component \
+            "djmxcreation-backend-wasi" \
+            "djmxcreation-backend-wasip3.wasm" \
+            "DJMXCreation API server (WASI 0.3 / wasm32-wasip3 component)"
+
+          push_component \
+            "djmxcreation-frontend-wasi" \
+            "djmxcreation-frontend-wasip3.wasm" \
+            "DJMXCreation embedded admin and portfolio frontend server (WASI 0.3 / wasm32-wasip3 component)"
+
+          push_component \
+            "djmxcreation-media-worker" \
+            "djmxcreation-media-worker-wasip3.wasm" \
+            "DJMXCreation image optimization worker (WASI 0.3 / wasm32-wasip3 component)"

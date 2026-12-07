@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,8 +13,8 @@ pub struct ProjectWithThumbnailView {
     pub metadata: Option<MetadataDto>,
     pub visible: bool,
     pub adult: bool,
-    pub created_on: Option<DateTime<Utc>>,
-    pub updated_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
+    pub updated_on: Option<Timestamp>,
     pub thumbnail: Option<ContentView>,
 }
 
@@ -24,8 +24,8 @@ impl ProjectWithThumbnailView {
         metadata: Option<MetadataDto>,
         visible: bool,
         adult: bool,
-        created_on: Option<DateTime<Utc>>,
-        updated_on: Option<DateTime<Utc>>,
+        created_on: Option<Timestamp>,
+        updated_on: Option<Timestamp>,
         thumbnail: Option<ContentView>,
     ) -> Self {
         Self {

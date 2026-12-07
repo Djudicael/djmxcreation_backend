@@ -18,5 +18,5 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    panic!("native main should not be called on wasm32; use the WASI P2 entry point instead");
+    panic!("native main should not be called on wasm32; use the WASI P3 entry point instead");
 }

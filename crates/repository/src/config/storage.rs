@@ -9,16 +9,14 @@ pub struct StorageClient {
     pub inner: Client,
 }
 
-#[cfg(target_os = "wasi")]
+#[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
 struct WasiSleep;
 
-#[cfg(target_os = "wasi")]
+#[cfg(target_arch = "wasm32")]
 impl aws_sdk_s3::config::AsyncSleep for WasiSleep {
     fn sleep(&self, duration: std::time::Duration) -> aws_sdk_s3::config::Sleep {
-        aws_sdk_s3::config::Sleep::new(async move {
-            wstd::task::sleep(duration.into()).await;
-        })
+        aws_sdk_s3::config::Sleep::new(app_http::sleep(duration))
     }
 }
 
@@ -28,7 +26,7 @@ pub fn get_storage_client(cfg: StorageConfiguration) -> Result<StorageClient, Er
     let region = Region::new(cfg.region);
     let endpoint = cfg.endpoint;
 
-    #[cfg(target_os = "wasi")]
+    #[cfg(target_arch = "wasm32")]
     {
         use crate::config::wasi_http_client::WasiHttpClient;
         let builder = S3ConfigBuilder::new()
@@ -41,12 +39,13 @@ pub fn get_storage_client(cfg: StorageConfiguration) -> Result<StorageClient, Er
             .http_client(WasiHttpClient::new());
         let config = builder.build();
         let client = Client::from_conf(config);
-        return Ok(StorageClient { inner: client });
+        Ok(StorageClient { inner: client })
     }
 
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(target_arch = "wasm32"))]
     {
         let builder = S3ConfigBuilder::new()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
             .credentials_provider(credentials)
             .region(region)
             .endpoint_url(endpoint)

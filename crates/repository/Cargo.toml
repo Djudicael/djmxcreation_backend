@@ -1,15 +1,18 @@
 [package]
 name = "repository"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [features]
 default = []
 test-fakes = []
 
 [dependencies]
-chrono = { workspace = true }
+jiff = { workspace = true }
 app-error = { workspace = true }
+app-http = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
 async-trait = { workspace = true }
@@ -17,28 +20,29 @@ app_core = { workspace = true }
 app_config = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-url = "2.5"
+url = { workspace = true }
 
-# pg_client: tokio-transport for native, wstd auto-detected on wasm32-wasip2
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-reqwest = { workspace = true }
-wasi-pg-client = { workspace = true, features = ["tokio-transport"] }
+wasi-pg-client = { workspace = true, features = [
+    "tokio-transport",
+    "tls-aws-lc-rs",
+] }
+aws-sdk-s3 = { workspace = true, features = [
+    "sigv4a",
+    "http-1x",
+    "default-https-client",
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wstd = { workspace = true }
-wasi-pg-client = { workspace = true }
-getrandom = { version = "0.4" }
-
-[target.'cfg(not(target_os = "wasi"))'.dependencies]
-aws-sdk-s3 = { workspace = true, features = ["default", "behavior-version-latest"] }
-
-[target.'cfg(target_os = "wasi")'.dependencies]
+wasi-pg-client = { workspace = true, features = ["tls-pure"] }
 aws-sdk-s3 = { workspace = true }
-aws-smithy-runtime-api = { version = "1.19", features = ["client"] }
-wasi = "0.14"
+aws-smithy-runtime-api = { workspace = true }
+aws-smithy-types = { workspace = true }
+getrandom = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-testcontainers = "0.28.0"
 test-util = { workspace = true }
 tokio = { workspace = true }
 

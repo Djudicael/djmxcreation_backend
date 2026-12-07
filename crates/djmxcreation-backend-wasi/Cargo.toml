@@ -1,7 +1,9 @@
 [package]
 name = "djmxcreation-backend-wasi"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 
 [lib]
 name = "djmxcreation_backend_wasi"
@@ -14,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 app-error = { workspace = true }
+app-http = { workspace = true }
 app-service = { workspace = true }
 app_core = { workspace = true }
 app_config = { workspace = true }
@@ -34,22 +37,33 @@ url = { workspace = true }
 futures = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wstd = { workspace = true }
-wstd-axum = "0.6"
-wasi = { version = "0.14", features = ["std"] }
-getrandom = { version = "0.4" }
+wasip3 = { workspace = true }
+getrandom = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "macros"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "net",
+    "signal",
+    "macros",
+] }
 axum = { workspace = true, features = ["tokio", "http1"] }
 hyper = { workspace = true }
-reqwest = { workspace = true }
 tokio-util = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 metrics = { workspace = true }
-wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = [
+    "tokio-transport",
+    "tls-aws-lc-rs",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 test-util = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "macros"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "net",
+    "signal",
+    "macros",
+] }
+reqwest = { workspace = true }
 axum-test = { workspace = true }

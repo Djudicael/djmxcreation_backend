@@ -82,9 +82,19 @@ fn content_type(path: &str) -> &'static str {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wstd_axum::http_server]
-fn main() -> Router {
-    app_router(&std::env::var("FRONTEND_APP").expect("FRONTEND_APP is required"))
+wasip3::http::service::export!(HttpServer);
+
+#[cfg(target_arch = "wasm32")]
+struct HttpServer;
+
+#[cfg(target_arch = "wasm32")]
+impl wasip3::exports::http::handler::Guest for HttpServer {
+    async fn handle(
+        request: wasip3::http::types::Request,
+    ) -> Result<wasip3::http::types::Response, wasip3::http::types::ErrorCode> {
+        let app = std::env::var("FRONTEND_APP").expect("FRONTEND_APP is required");
+        app_http::handle(app_router(&app), request).await
+    }
 }
 
 #[cfg(test)]

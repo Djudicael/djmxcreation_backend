@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 pub fn app_router(repo: OptimizationRepository) -> Router {
     Router::new()
-        .route("/health", get(|| async { "DJMX media worker / WASI P2" }))
+        .route("/health", get(|| async { "DJMX media worker / WASI P3" }))
         .route("/internal/media/process-due", post(process_due))
         .with_state(Arc::new(repo))
 }
@@ -125,7 +125,22 @@ pub fn configured_router() -> Router {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wstd_axum::http_server]
-fn main() -> axum::Router {
-    configured_router()
+wasip3::http::service::export!(HttpServer);
+
+#[cfg(target_arch = "wasm32")]
+struct HttpServer;
+
+#[cfg(target_arch = "wasm32")]
+impl wasip3::exports::http::handler::Guest for HttpServer {
+    async fn handle(
+        request: wasip3::http::types::Request,
+    ) -> Result<wasip3::http::types::Response, wasip3::http::types::ErrorCode> {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            )
+            .try_init();
+        app_http::handle(configured_router(), request).await
+    }
 }

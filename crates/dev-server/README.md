@@ -30,18 +30,25 @@ using `DATABASE_URL` from `.env`.
 
 ## Prerequisites and configuration
 
-- WSL/Linux, Podman, OpenSSL, and Wasmtime 50+ with component async/P3 support.
-  The current Hub imports WASI 0.3 interfaces absent from Wasmtime 43. Select a
-  compatible binary with `WASMTIME_BIN` ([tested release: 50.0.0](https://github.com/bytecodealliance/wasmtime/releases/tag/v50.0.0)), or place a portable binary at
+- WSL/Linux, Podman, OpenSSL, and Wasmtime 48+ with WASI 0.3 component async/P3
+  support. Select a specific binary with `WASMTIME_BIN` or place a portable binary at
   `runtime/wasmtime` inside the stack state directory. The launcher checks the
   version before building; the portable binary leaves the system install intact.
-- The Rust releases and WASI targets pinned by both repositories. DJMXCreation uses
-  its own `rust-toolchain.toml`; the Hub uses its own pin. Neither is overridden.
+- The Rust release (`1.100.1`) and `wasm32-wasip3` target pinned in
+  `rust-toolchain.toml`.
 - Node/npm for asset builds. The launcher loads nvm automatically when available.
-- A checkout of [OpenID Connect WASI Hub](https://github.com/Djudicael/OpenID-Connect-WASI-Hub)
-  to build for this development stack. Set `--hub-dir PATH` or `OIDC_HUB_DIR` to
-  select it. The launcher's default is the relative sibling directory
-  `../openid_connect_wasi`; no machine-specific directory is required.
+- **OpenID Connect WASI Hub**:
+  - In **WASI mode**, the launcher downloads and caches the SHA-256-verified
+    [OpenID Connect WASI Hub `v0.1.0`](https://github.com/Djudicael/OpenID-Connect-WASI-Hub/releases/tag/v0.1.0)
+    WASI P3 release components (`openid_connect_wasi.wasm` and
+    `oidc_admin_wasi.wasm`) automatically — no WASI SDK or Hub frontend/WASM build
+    is required. Use `--hub-release TAG` (or `OIDC_HUB_RELEASE`) to select another
+    release tag, or `--hub-build` (or `OIDC_HUB_RELEASE=source`) to compile the Hub
+    WASI components from source.
+  - A local checkout of [OpenID Connect WASI Hub](https://github.com/Djudicael/OpenID-Connect-WASI-Hub)
+    (`--hub-dir PATH` or `OIDC_HUB_DIR`, defaulting to `../openid_connect_wasi`) is
+    still used for running `oidc-wasm-dev seed` (Hub database migrations and bootstrap
+    user), `--mode native` builds, and `--browser` Playwright tests.
 - Browser tests use the Hub's locked Playwright dependency. If Chromium is missing,
   run `npm --prefix front/admin exec playwright install chromium` from the Hub in WSL.
 
@@ -61,9 +68,9 @@ without rewriting either repository's `.env`.
 
 ## What runs
 
-WASI mode builds and starts five application servers with `wasmtime serve`:
+WASI mode runs five WASI 0.3 (`wasm32-wasip3`) application servers with `wasmtime serve`:
 
-- Hub API and Hub admin console;
+- Hub API and Hub admin console (from the verified GitHub release by default);
 - DJMX API;
 - DJMX admin and public portfolio, using the embedded-asset frontend component
   with `FRONTEND_APP=admin` or `FRONTEND_APP=portfolio`.
@@ -77,7 +84,7 @@ Native mode uses native application binaries with the same isolated infrastructu
 realm, URLs, and smoke checks. Stop the running stack before switching modes.
 
 Add `--with-media-worker` to `start` to build and launch the optional image
-optimizer. It runs as a separate WASI component in WASI mode (native binary in
+optimizer. It runs as a separate WASI 0.3 component in WASI mode (native binary in
 native mode), listening on port 3010 plus the port offset. Without this flag,
 the portfolio serves originals. See [image optimization](../../docs/media-optimization.md)
 for durable processing, cleanup, and production scheduling requirements.
@@ -102,10 +109,6 @@ private previews of drafts, including reloads and mobile layouts.
 The launcher configures CORS for its private bucket's admin/portfolio origins.
 
 ## State, logs and cleanup
-
-Both repositories pin `wasi-pg-client` to `0.2.0`: the `0.2.1` transport requires a
-WASI 0.3 async entry point, whereas the current HTTP components use wstd/Preview 2.
-Do not remove that pin until the HTTP and database runtimes are migrated together.
 
 `status` prints the state directory under `$XDG_STATE_HOME` or `~/.local/state`.
 `credentials.json` there contains generated local test credentials. Seed logs and

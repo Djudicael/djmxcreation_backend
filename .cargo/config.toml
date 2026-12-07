@@ -1,2 +1,3 @@
-[target.wasm32-wasip2]
-rustflags = ["--cfg", "tokio_unstable"]
+[target.wasm32-wasip3]
+# HTTP cdylib components are started explicitly with `wasmtime serve`.
+runner = "wasmtime run -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y"

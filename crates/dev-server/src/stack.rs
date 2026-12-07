@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -15,6 +16,21 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, sleep},
 };
+
+const DEFAULT_HUB_RELEASE: &str = "v0.1.0";
+const HUB_RELEASE_BASE_URL: &str =
+    "https://github.com/Djudicael/OpenID-Connect-WASI-Hub/releases/download";
+const HUB_RELEASE_ARTIFACTS: [&str; 2] = ["openid_connect_wasi.wasm", "oidc_admin_wasi.wasm"];
+const HUB_V0_1_0_CHECKSUMS: [(&str, &str); 2] = [
+    (
+        "openid_connect_wasi.wasm",
+        "467fae6696ed42b19f6aac441f398454697a0a1d68c523907ec39b32c1666607",
+    ),
+    (
+        "oidc_admin_wasi.wasm",
+        "b8c863219353ce4dcd96140b007df7443be12cf37ac050c27ba42c15a05ebeed",
+    ),
+];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
@@ -38,6 +54,8 @@ pub struct Runtime {
     pub phase: String,
     pub mode: String,
     pub hub_dir: PathBuf,
+    #[serde(default)]
+    pub hub_release: Option<String>,
     pub urls: BTreeMap<String, String>,
     ports: BTreeMap<String, u16>,
     #[serde(default)]
@@ -48,6 +66,8 @@ pub struct Options {
     pub command: String,
     mode: String,
     hub: PathBuf,
+    hub_release: Option<String>,
+    hub_build: bool,
     detach: bool,
     skip: bool,
     offset: u16,
@@ -66,6 +86,8 @@ impl Options {
                 .parent()
                 .context("repository parent")?
                 .join("openid_connect_wasi"),
+            hub_release: None,
+            hub_build: false,
             detach: false,
             skip: false,
             offset: 0,
@@ -76,11 +98,30 @@ impl Options {
         if let Ok(hub) = std::env::var("OIDC_HUB_DIR") {
             options.hub = normalize_path(&hub);
         }
+        if let Ok(release) = std::env::var("OIDC_HUB_RELEASE") {
+            let trimmed = release.trim();
+            if trimmed.eq_ignore_ascii_case("source") {
+                options.hub_build = true;
+            } else if !trimmed.is_empty() {
+                options.hub_release = Some(trimmed.into());
+            }
+        }
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--mode" => options.mode = args.next().context("--mode requires wasi or native")?,
                 "--hub-dir" => {
                     options.hub = normalize_path(&args.next().context("--hub-dir requires a path")?)
+                }
+                "--hub-release" => {
+                    options.hub_release = Some(
+                        args.next()
+                            .context("--hub-release requires a GitHub release tag (e.g. v0.1.0)")?,
+                    );
+                    options.hub_build = false;
+                }
+                "--hub-build" => {
+                    options.hub_build = true;
+                    options.hub_release = None;
                 }
                 "--detach" => options.detach = true,
                 "--skip-build" => options.skip = true,
@@ -108,8 +149,44 @@ impl Options {
             matches!(options.mode.as_str(), "wasi" | "native"),
             "--mode must be wasi or native"
         );
+        if options.mode == "wasi" && !options.hub_build {
+            let tag = options
+                .hub_release
+                .get_or_insert_with(|| DEFAULT_HUB_RELEASE.into());
+            ensure!(
+                !tag.is_empty()
+                    && tag
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)),
+                "invalid Hub release tag: {tag}"
+            );
+        } else {
+            options.hub_release = None;
+        }
         Ok(options)
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn parse_sha256sums(contents: &str) -> BTreeMap<String, String> {
+    let mut sums = BTreeMap::new();
+    for line in contents.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(hash), Some(name)) = (parts.next(), parts.next()) {
+            let name = name.trim_start_matches('*');
+            sums.insert(name.to_string(), hash.to_ascii_lowercase());
+        }
+    }
+    sums
 }
 
 fn normalize_path(path: &str) -> PathBuf {
@@ -256,7 +333,7 @@ impl Runner {
             containers: vec![],
             proxies: vec![],
             client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(45))
+                .timeout(Duration::from_secs(120))
                 .build()?,
         })
     }
@@ -388,6 +465,68 @@ impl Runner {
         }
         bail!("readiness timeout: {url}")
     }
+    async fn ensure_hub_release(&self, tag: &str) -> Result<PathBuf> {
+        let release_dir = self.dir.join("hub-release").join(tag);
+        fs::create_dir_all(&release_dir)?;
+
+        let expected: BTreeMap<String, String> = if tag == DEFAULT_HUB_RELEASE {
+            HUB_V0_1_0_CHECKSUMS
+                .iter()
+                .map(|(name, hash)| ((*name).to_string(), (*hash).to_string()))
+                .collect()
+        } else {
+            let sums_url = format!("{HUB_RELEASE_BASE_URL}/{tag}/SHA256SUMS.txt");
+            let response = self
+                .client
+                .get(&sums_url)
+                .send()
+                .await
+                .with_context(|| format!("fetch Hub checksums from {sums_url}"))?;
+            ensure!(
+                response.status().is_success(),
+                "failed to fetch Hub SHA256SUMS.txt for {tag}: HTTP {}",
+                response.status()
+            );
+            parse_sha256sums(&response.text().await?)
+        };
+
+        for artifact in HUB_RELEASE_ARTIFACTS {
+            let expected_hash = expected
+                .get(artifact)
+                .with_context(|| format!("missing SHA-256 entry for {artifact} in {tag}"))?;
+            let path = release_dir.join(artifact);
+            if path.is_file() {
+                let bytes = fs::read(&path)?;
+                if sha256_hex(&bytes) == *expected_hash {
+                    continue;
+                }
+            }
+            let url = format!("{HUB_RELEASE_BASE_URL}/{tag}/{artifact}");
+            println!("download-hub-release {tag}/{artifact}");
+            let response = self
+                .client
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("download {url}"))?;
+            ensure!(
+                response.status().is_success(),
+                "failed to download {url}: HTTP {}",
+                response.status()
+            );
+            let bytes = response.bytes().await?;
+            let actual_hash = sha256_hex(&bytes);
+            ensure!(
+                actual_hash == *expected_hash,
+                "SHA-256 mismatch for {artifact} ({tag}): expected {expected_hash}, got {actual_hash}"
+            );
+            let temp = path.with_extension("wasm.tmp");
+            fs::write(&temp, &bytes)?;
+            fs::rename(&temp, &path)?;
+        }
+
+        Ok(release_dir)
+    }
     async fn build(&mut self, skip: bool) -> Result<()> {
         let hub = self.state.hub_dir.clone();
         let root = self.root.clone();
@@ -418,20 +557,6 @@ impl Runner {
         }
         self.npm("front-build", &["run", "build"], &root, &env)
             .await?;
-        self.npm(
-            "hub-npm-ci",
-            &["--prefix", "front/admin", "ci"],
-            &hub,
-            &BTreeMap::new(),
-        )
-        .await?;
-        self.npm(
-            "hub-front-build",
-            &["--prefix", "front/admin", "run", "build"],
-            &hub,
-            &BTreeMap::new(),
-        )
-        .await?;
         self.run(
             "hub-build-seed",
             &strings(&["cargo", "build", "--locked", "-p", "oidc-wasm-dev"]),
@@ -449,7 +574,7 @@ impl Runner {
                     "--profile",
                     "wasi-release",
                     "--target",
-                    "wasm32-wasip2",
+                    "wasm32-wasip3",
                     "-p",
                     "djmxcreation-backend-wasi",
                     "-p",
@@ -460,26 +585,58 @@ impl Runner {
                 &BTreeMap::new(),
             )
             .await?;
-            self.run(
-                "hub-build-wasi",
-                &strings(&[
-                    "cargo",
-                    "build",
-                    "--locked",
-                    "--release",
-                    "--target",
-                    "wasm32-wasip2",
-                    "-p",
-                    "openid-connect-wasi",
-                    "-p",
-                    "oidc-admin-wasi",
-                    "--lib",
-                ]),
+            if let Some(tag) = self.state.hub_release.clone() {
+                self.ensure_hub_release(&tag).await?;
+            } else {
+                self.npm(
+                    "hub-npm-ci",
+                    &["--prefix", "front/admin", "ci"],
+                    &hub,
+                    &BTreeMap::new(),
+                )
+                .await?;
+                self.npm(
+                    "hub-front-build",
+                    &["--prefix", "front/admin", "run", "build"],
+                    &hub,
+                    &BTreeMap::new(),
+                )
+                .await?;
+                self.run(
+                    "hub-build-wasi",
+                    &strings(&[
+                        "cargo",
+                        "build",
+                        "--locked",
+                        "--release",
+                        "--target",
+                        "wasm32-wasip3",
+                        "-p",
+                        "openid-connect-wasi",
+                        "-p",
+                        "oidc-admin-wasi",
+                        "--lib",
+                    ]),
+                    &hub,
+                    &BTreeMap::new(),
+                )
+                .await?;
+            }
+        } else {
+            self.npm(
+                "hub-npm-ci",
+                &["--prefix", "front/admin", "ci"],
                 &hub,
                 &BTreeMap::new(),
             )
             .await?;
-        } else {
+            self.npm(
+                "hub-front-build",
+                &["--prefix", "front/admin", "run", "build"],
+                &hub,
+                &BTreeMap::new(),
+            )
+            .await?;
             self.run(
                 "build-native",
                 &strings(&[
@@ -520,7 +677,7 @@ impl Runner {
                     "--profile",
                     "wasi-release",
                     "--target",
-                    "wasm32-wasip2",
+                    "wasm32-wasip3",
                     "-p",
                     "djmxcreation-media-worker",
                     "--lib",
@@ -632,11 +789,18 @@ impl Runner {
             self.root.clone()
         };
         let (artifact, args) = if self.state.mode == "wasi" {
-            let profile = if hub { "release" } else { "wasi-release" };
-            let artifact = project.join(format!(
-                "target/wasm32-wasip2/{profile}/{}.wasm",
-                package.replace('-', "_")
-            ));
+            let artifact = if hub && let Some(tag) = &self.state.hub_release {
+                self.dir
+                    .join("hub-release")
+                    .join(tag)
+                    .join(format!("{}.wasm", package.replace('-', "_")))
+            } else {
+                let profile = if hub { "release" } else { "wasi-release" };
+                project.join(format!(
+                    "target/wasm32-wasip3/{profile}/{}.wasm",
+                    package.replace('-', "_")
+                ))
+            };
             let mut args = strings(&[
                 &self.wasmtime_binary(),
                 "serve",
@@ -688,13 +852,13 @@ impl Runner {
                 .parse::<u32>()
                 .unwrap_or(0);
             ensure!(
-                major >= 50,
-                "The current Hub requires a newer WASI 0.3 runtime; use Wasmtime 50+ via WASMTIME_BIN or the stack's runtime/wasmtime portable binary (found: {version})"
+                major >= 48,
+                "WASI 0.3 components require Wasmtime 48+ via WASMTIME_BIN, PATH, or the stack's runtime/wasmtime portable binary (found: {version})"
             );
         }
         ensure!(
             hub.join("crates/oidc-wasm-dev/Cargo.toml").is_file(),
-            "Hub checkout missing: {}",
+            "Hub checkout missing (needed for oidc-wasm-dev seed): {}",
             hub.display()
         );
         // Global inventory collection can stall on a busy shared Podman store.
@@ -1123,6 +1287,7 @@ pub async fn execute(root: PathBuf, options: Options) -> Result<()> {
                 optimize_images: options.optimize_images,
                 mode: options.mode,
                 hub_dir: options.hub.canonicalize().context("Hub checkout path")?,
+                hub_release: options.hub_release,
                 urls: ports
                     .iter()
                     .map(|(name, port)| (name.clone(), format!("http://localhost:{port}")))
@@ -1219,6 +1384,9 @@ pub async fn execute(root: PathBuf, options: Options) -> Result<()> {
                         state.phase,
                         alive(&state)
                     );
+                    if let Some(tag) = state.hub_release {
+                        println!("Hub release: {tag}");
+                    }
                     for (name, url) in state.urls {
                         println!("{name}: {url}");
                     }
@@ -1279,7 +1447,7 @@ pub async fn execute(root: PathBuf, options: Options) -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "Usage: cargo run -p dev-server -- {{start|wasm|native|stop|status|logs|test|smoke}} [--mode wasi|native] [--detach] [--hub-dir PATH] [--skip-build] [--browser] [--with-media-worker]"
+            "Usage: cargo run -p dev-server -- {{start|wasm|native|stop|status|logs|test|smoke}} [--mode wasi|native] [--detach] [--hub-dir PATH] [--hub-release TAG | --hub-build] [--skip-build] [--browser] [--with-media-worker]"
         ),
     }
 }
@@ -1307,6 +1475,26 @@ mod tests {
         assert_eq!(
             normalize_path("D:\\dev\\openid_connect_wasi"),
             PathBuf::from("/mnt/d/dev/openid_connect_wasi")
+        );
+    }
+
+    #[test]
+    fn sha256_helpers_verify_digests_and_parse_sums() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let parsed = parse_sha256sums(
+            "467fae6696ed42b19f6aac441f398454697a0a1d68c523907ec39b32c1666607  openid_connect_wasi.wasm\n\
+             B8C863219353CE4DCD96140B007DF7443BE12CF37AC050C27BA42C15A05EBEED *oidc_admin_wasi.wasm\n",
+        );
+        assert_eq!(
+            parsed.get("openid_connect_wasi.wasm").map(String::as_str),
+            Some("467fae6696ed42b19f6aac441f398454697a0a1d68c523907ec39b32c1666607")
+        );
+        assert_eq!(
+            parsed.get("oidc_admin_wasi.wasm").map(String::as_str),
+            Some("b8c863219353ce4dcd96140b007df7443be12cf37ac050c27ba42c15a05ebeed")
         );
     }
 

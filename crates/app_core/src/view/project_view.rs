@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -15,8 +15,8 @@ pub struct ProjectView {
     pub description: Option<Value>,
     pub visible: bool,
     pub adult: bool,
-    created_on: Option<DateTime<Utc>>,
-    updated_on: Option<DateTime<Utc>>,
+    created_on: Option<Timestamp>,
+    updated_on: Option<Timestamp>,
     pub contents: Vec<ContentView>,
     pub thumbnail: Option<ContentView>,
 }
@@ -61,12 +61,12 @@ impl ProjectView {
         self
     }
 
-    pub fn created_on(mut self, created_on: Option<DateTime<Utc>>) -> Self {
+    pub fn created_on(mut self, created_on: Option<Timestamp>) -> Self {
         self.created_on = created_on;
         self
     }
 
-    pub fn updated_on(mut self, updated_on: Option<DateTime<Utc>>) -> Self {
+    pub fn updated_on(mut self, updated_on: Option<Timestamp>) -> Self {
         self.updated_on = updated_on;
         self
     }

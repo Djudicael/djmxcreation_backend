@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::content_dto::ContentDto;
@@ -8,7 +8,7 @@ pub struct ProjectContentDto {
     pub id: Option<Uuid>,
     pub project_id: Uuid,
     pub content: Option<ContentDto>,
-    pub created_on: Option<DateTime<Utc>>,
+    pub created_on: Option<Timestamp>,
 }
 
 impl ProjectContentDto {
@@ -16,7 +16,7 @@ impl ProjectContentDto {
         id: Option<Uuid>,
         project_id: Uuid,
         content: Option<ContentDto>,
-        created_on: Option<DateTime<Utc>>,
+        created_on: Option<Timestamp>,
     ) -> Self {
         Self {
             id,

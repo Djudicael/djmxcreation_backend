@@ -26,12 +26,12 @@ deployment environment. The worker needs database access and object-store
 GET/PUT permissions; the API needs DELETE permissions for cleanup. The browser
 never receives the processing token.
 
-Build the independent WASI Preview 2 HTTP component:
+Build the independent WASI 0.3 HTTP component:
 
 ```bash
-cargo build --locked --profile wasi-release --target wasm32-wasip2 \
+cargo build --locked --profile wasi-release --target wasm32-wasip3 \
   -p djmxcreation-media-worker --lib
-# target/wasm32-wasip2/wasi-release/djmxcreation_media_worker.wasm
+# target/wasm32-wasip3/wasi-release/djmxcreation_media_worker.wasm
 ```
 
 For local development, stop an existing stack before restarting with the flag:
