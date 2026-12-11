@@ -3,6 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Compute a deterministic 64-bit FNV-1a digest for compile-time ETag generation.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
+}
+
 fn embed(root: &Path, dir: &Path, entries: &mut Vec<String>) {
     let mut paths: Vec<_> = fs::read_dir(dir)
         .expect("read frontend assets")
@@ -20,8 +30,10 @@ fn embed(root: &Path, dir: &Path, entries: &mut Vec<String>) {
                 .to_str()
                 .unwrap()
                 .replace('\\', "/");
+            let data = fs::read(&path).expect("read frontend asset bytes for ETag");
+            let etag = format!("\"{:016x}\"", fnv1a_64(&data));
             entries.push(format!(
-                "({relative:?}, include_bytes!({:?})),",
+                "({relative:?}, include_bytes!({:?}), {etag:?}),",
                 path.to_str().unwrap()
             ));
         }
@@ -43,7 +55,7 @@ fn main() {
         let mut entries = Vec::new();
         embed(&root, &root, &mut entries);
         generated.push_str(&format!(
-            "static {}: &[(&str, &[u8])] = &[{}];\n",
+            "static {}: &[(&str, &[u8], &str)] = &[{}];\n",
             app.to_uppercase(),
             entries.join("\n")
         ));
