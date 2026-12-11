@@ -20,6 +20,11 @@ pub struct Variant {
     pub webp: Option<EncodedImage>,
 }
 
+enum PixelBuffer {
+    Rgb(image::RgbImage),
+    Rgba(image::RgbaImage),
+}
+
 /// Pure Rust, single-threaded and filesystem-free, including on wasm32-wasip3.
 pub fn resize(bytes: &[u8], target: u32) -> Result<Variant, String> {
     if bytes.len() > 32 * 1024 * 1024 || !WIDTHS.contains(&target) {
@@ -119,44 +124,50 @@ pub fn resize(bytes: &[u8], target: u32) -> Result<Variant, String> {
     };
     let width = resized.width();
     let height = resized.height();
-    let mut baseline = Vec::new();
-    let (baseline_mime, baseline_extension) = if resized.color().has_alpha() {
-        let pixels = resized.to_rgba8();
-        let mut encoder = image::codecs::png::PngEncoder::new(&mut baseline);
-        if let Some(icc) = &profile {
-            encoder
-                .set_icc_profile(icc.clone())
-                .map_err(|_| "Color profile cannot be preserved")?;
-        }
-        encoder
-            .write_image(
-                pixels.as_raw(),
-                width,
-                height,
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|_| "PNG encoding failed")?;
-        ("image/png", "png")
+    // Convert once and reuse the same pixel buffer for both baseline and WebP encoding.
+    let pixels = if resized.color().has_alpha() {
+        PixelBuffer::Rgba(resized.into_rgba8())
     } else {
-        let pixels = resized.to_rgb8();
-        let mut encoder = jpeg_encoder::Encoder::new(&mut baseline, 85);
-        if let Some(icc) = &profile {
+        PixelBuffer::Rgb(resized.into_rgb8())
+    };
+    let mut baseline = Vec::new();
+    let (baseline_mime, baseline_extension) = match &pixels {
+        PixelBuffer::Rgba(rgba) => {
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut baseline);
+            if let Some(icc) = &profile {
+                encoder
+                    .set_icc_profile(icc.clone())
+                    .map_err(|_| "Color profile cannot be preserved")?;
+            }
             encoder
-                .add_icc_profile(icc)
-                .map_err(|_| "Color profile cannot be preserved")?;
+                .write_image(
+                    rgba.as_raw(),
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .map_err(|_| "PNG encoding failed")?;
+            ("image/png", "png")
         }
-        encoder
-            .encode(
-                pixels.as_raw(),
-                width as u16,
-                height as u16,
-                jpeg_encoder::ColorType::Rgb,
-            )
-            .map_err(|_| "JPEG encoding failed")?;
-        ("image/jpeg", "jpg")
+        PixelBuffer::Rgb(rgb) => {
+            let mut encoder = jpeg_encoder::Encoder::new(&mut baseline, 85);
+            if let Some(icc) = &profile {
+                encoder
+                    .add_icc_profile(icc)
+                    .map_err(|_| "Color profile cannot be preserved")?;
+            }
+            encoder
+                .encode(
+                    rgb.as_raw(),
+                    width as u16,
+                    height as u16,
+                    jpeg_encoder::ColorType::Rgb,
+                )
+                .map_err(|_| "JPEG encoding failed")?;
+            ("image/jpeg", "jpg")
+        }
     };
     let webp = if u64::from(width) * u64::from(height) <= 2_000_000 {
-        let pixels = resized.to_rgba8();
         let mut webp = Vec::new();
         let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut webp);
         if let Some(icc) = &profile {
@@ -164,13 +175,12 @@ pub fn resize(bytes: &[u8], target: u32) -> Result<Variant, String> {
                 .set_icc_profile(icc.clone())
                 .map_err(|_| "Color profile cannot be preserved")?;
         }
+        let (raw, color_type) = match &pixels {
+            PixelBuffer::Rgba(rgba) => (rgba.as_raw().as_slice(), image::ExtendedColorType::Rgba8),
+            PixelBuffer::Rgb(rgb) => (rgb.as_raw().as_slice(), image::ExtendedColorType::Rgb8),
+        };
         encoder
-            .write_image(
-                pixels.as_raw(),
-                width,
-                height,
-                image::ExtendedColorType::Rgba8,
-            )
+            .write_image(raw, width, height, color_type)
             .map_err(|_| "WebP encoding failed")?;
         (webp.len() < baseline.len()).then_some(EncodedImage {
             mime: "image/webp",

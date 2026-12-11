@@ -77,6 +77,8 @@ pub async fn process_one(
             return Ok("skipped");
         }
     };
+    // Release up to 32 MiB of original bytes before uploading variants.
+    drop(original);
     let width = variant.width as i32;
     let height = variant.height as i32;
     let mut outputs = vec![variant.baseline];
@@ -131,6 +133,9 @@ wasip3::http::service::export!(HttpServer);
 struct HttpServer;
 
 #[cfg(target_arch = "wasm32")]
+static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
 impl wasip3::exports::http::handler::Guest for HttpServer {
     async fn handle(
         request: wasip3::http::types::Request,
@@ -141,6 +146,7 @@ impl wasip3::exports::http::handler::Guest for HttpServer {
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
             )
             .try_init();
-        app_http::handle(configured_router(), request).await
+        let router = ROUTER.get_or_init(configured_router).clone();
+        app_http::handle(router, request).await
     }
 }
