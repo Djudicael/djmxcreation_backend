@@ -62,7 +62,7 @@ tower = { version = "0.5.3", features = ["timeout"] }
 tower-http = { version = "0.7.1", features = ["trace", "cors"] }
 
 # Data & object storage
-wasi-pg-client = { version = "0.3.0", default-features = false, features = [
+wasi-pg-client = { version = "0.4.0", default-features = false, features = [
     "scram",
     "tracing",
     "uuid",
@@ -96,7 +96,7 @@ jsonwebtoken = { version = "12.0", default-features = false, features = [
     "rust_crypto",
 ] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157" }
 sha2 = "0.11.1"
 thiserror = "2.0.21"
 tracing = "0.1.44"
@@ -116,7 +116,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "json",
 ] }
 tokio = { version = "1.54.1", features = ["full"] }
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20" }
 
 # Tests
 axum-test = "21.1"

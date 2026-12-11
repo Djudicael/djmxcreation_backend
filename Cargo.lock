@@ -4530,9 +4530,9 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasi-pg-client"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "416977995002509e18190b47a6775ff86720ff7f9f4faf685c91cae29e26f743"
+checksum = "7883361c39ab1c65264b74d391069f6a952729f68fce11f2e1b329a06d668f55"
 dependencies = [
  "bytes",
  "fallible-iterator",
