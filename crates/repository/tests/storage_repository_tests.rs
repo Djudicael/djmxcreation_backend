@@ -56,7 +56,7 @@ async fn test_storage_repository_crud() {
     // Upload file
     let upload_result = ctx
         .repository
-        .upload_file(ctx.bucket_name, ctx.file_name, ctx.file_content)
+        .upload_file(ctx.bucket_name, ctx.file_name, ctx.file_content.to_vec())
         .await;
     assert!(upload_result.is_ok(), "Upload failed: {:?}", upload_result);
 

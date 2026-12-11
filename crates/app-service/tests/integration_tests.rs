@@ -217,18 +217,26 @@ async fn spotlight_service_flow() {
         .expect("should add spotlight");
     let spotlight_id = spotlight.id.expect("spotlight should have id");
 
-    // Get spotlight
+    // Hidden project spotlight is blocked for public callers
+    assert!(
+        ctx.project
+            .get_spotlight(spotlight_id, false)
+            .await
+            .is_err()
+    );
+
+    // Get spotlight (admin)
     let found = ctx
         .project
-        .get_spotlight(spotlight_id)
+        .get_spotlight(spotlight_id, true)
         .await
         .expect("should get spotlight");
     assert_eq!(found.id, Some(spotlight_id));
 
-    // List spotlights
+    // List spotlights (admin)
     let spotlights = ctx
         .project
-        .get_spotlights()
+        .get_spotlights(true)
         .await
         .expect("should list spotlights");
     assert!(!spotlights.is_empty());

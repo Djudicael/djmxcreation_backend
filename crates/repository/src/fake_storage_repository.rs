@@ -51,17 +51,13 @@ impl IStorageRepository for FakeStorageRepository {
         &self,
         bucket_name: &str,
         file_name: &str,
-        file: &[u8],
+        file: Vec<u8>,
     ) -> Result<(), Error> {
         self.state
             .uploaded_files
             .lock()
             .expect("storage upload lock poisoned")
-            .push((
-                bucket_name.to_string(),
-                file_name.to_string(),
-                file.to_vec(),
-            ));
+            .push((bucket_name.to_string(), file_name.to_string(), file));
         Ok(())
     }
 

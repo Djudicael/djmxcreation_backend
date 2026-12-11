@@ -105,9 +105,17 @@ impl IAboutMeRepository for AboutMeRepository {
         let sql = "UPDATE about SET photo = $1 WHERE id = $2";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
-        conn.with_transaction(async |txn| txn.execute_params(sql, &[&content_json, &id]).await)
+        let affected = conn
+            .with_transaction(async |txn| txn.execute_params(sql, &[&content_json, &id]).await)
             .await
             .map_err(|e| to_error(e, Some(id.to_string())))?;
+
+        if affected.rows_affected() == Some(0) {
+            return Err(Error::EntityNotFound(format!(
+                "about_me not found for id: {}",
+                id
+            )));
+        }
 
         Ok(())
     }
@@ -116,9 +124,17 @@ impl IAboutMeRepository for AboutMeRepository {
         let sql = "UPDATE about SET photo = NULL WHERE id = $1";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
-        conn.with_transaction(async |txn| txn.execute_params(sql, &[&id]).await)
+        let affected = conn
+            .with_transaction(async |txn| txn.execute_params(sql, &[&id]).await)
             .await
             .map_err(|e| to_error(e, Some(id.to_string())))?;
+
+        if affected.rows_affected() == Some(0) {
+            return Err(Error::EntityNotFound(format!(
+                "about_me not found for id: {}",
+                id
+            )));
+        }
 
         Ok(())
     }

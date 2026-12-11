@@ -73,17 +73,27 @@ impl IAboutMeService for AboutMeService {
         &self,
         id: Uuid,
         file_name: String,
-        file: &[u8],
+        mime_type: Option<String>,
+        file: Vec<u8>,
     ) -> Result<(), Error> {
         let me = self.about_me_repository.get_about_me_by_id(id).await?;
         // Store profile pictures in an "about/" sub-path within the bucket.
         let key = format!("about/{file_name}");
         let previous_content = me.photo;
-        let content = ContentDto::new(None, self.bucket.clone(), key.clone(), None);
+        let content = ContentDto::new(None, self.bucket.clone(), key.clone(), mime_type);
         self.storage_repository
             .upload_file(&self.bucket, &key, file)
             .await?;
-        self.about_me_repository.update_photo(id, &content).await?;
+        if let Err(err) = self.about_me_repository.update_photo(id, &content).await {
+            if let Err(cleanup_err) = self
+                .storage_repository
+                .remove_object(&self.bucket, &key)
+                .await
+            {
+                warn!(file = %key, error = ?cleanup_err, "failed to remove orphaned profile upload after DB failure");
+            }
+            return Err(err);
+        }
 
         // Delete the old photo after successfully saving the new one.
         if let Some(old) = previous_content

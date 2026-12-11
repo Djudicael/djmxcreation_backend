@@ -148,6 +148,15 @@ impl IProjectRepository for ProjectRepository {
         Ok(project)
     }
 
+    async fn project_exists(&self, id: Uuid) -> Result<bool, Error> {
+        let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
+        let rows = conn
+            .query_params("SELECT 1 FROM project WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| to_error(e, Some(id.to_string())))?;
+        Ok(!rows.into_rows().is_empty())
+    }
+
     async fn add_project_content(
         &self,
         project_id: Uuid,
@@ -316,9 +325,13 @@ impl IProjectRepository for ProjectRepository {
                 "Page number must be greater than 0".to_string(),
             ));
         }
+        let offset = page
+            .checked_sub(1)
+            .and_then(|p| p.checked_mul(size))
+            .ok_or_else(|| Error::InvalidInput("Pagination offset overflow".to_string()))?;
 
         let sql = "SELECT p.id, p.metadata, p.created_on, p.updated_on, p.description, p.visible, p.adult,
-            COALESCE(c.content, ct.content) AS thumbnail_content,
+            COALESCE(c.content, jsonb_set(ct.content, '{id}', to_jsonb(ct.id))) AS thumbnail_content,
             COALESCE(c.created_on, ct.created_on) AS thumbnail_created_on
         FROM project p
         LEFT JOIN project_content_thumbnail c ON c.project_id = p.id
@@ -328,13 +341,14 @@ impl IProjectRepository for ProjectRepository {
         )
         WHERE p.visible = $1
           AND ($4::boolean IS NULL OR p.adult = $4)
-          AND (SELECT COUNT(*) FROM project_content WHERE project_id = p.id) > 0
+          AND EXISTS (SELECT 1 FROM project_content WHERE project_id = p.id)
         ORDER BY p.created_on DESC
         LIMIT $2 OFFSET $3";
 
         let total_sql = "SELECT COUNT(*) FROM project p
         WHERE p.visible = $1
-          AND ($2::boolean IS NULL OR p.adult = $2)";
+          AND ($2::boolean IS NULL OR p.adult = $2)
+          AND EXISTS (SELECT 1 FROM project_content WHERE project_id = p.id)";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
 
@@ -348,7 +362,7 @@ impl IProjectRepository for ProjectRepository {
             .unwrap_or(0);
 
         let result = conn
-            .query_params(sql, &[&is_visible, &size, &((page - 1) * size), &is_adult])
+            .query_params(sql, &[&is_visible, &size, &offset, &is_adult])
             .await
             .map_err(|e| to_error(e, None))?;
 
@@ -358,10 +372,10 @@ impl IProjectRepository for ProjectRepository {
             .map(|r| r.map(ProjectWithThumbnailDto::from))
             .collect::<Result<Vec<ProjectWithThumbnailDto>, Error>>()?;
 
-        let total_pages = if size <= 0 || total_count == 0 {
+        let total_pages = if total_count == 0 {
             0
         } else {
-            (total_count + size - 1) / size
+            (total_count - 1) / size + 1
         };
 
         Ok(ProjectsDto::new(page, size, total_pages, projects))
@@ -378,19 +392,26 @@ impl IProjectRepository for ProjectRepository {
         let sql = "UPDATE project SET description = $1, metadata = $2, visible = $3, adult= $4, updated_on = $5 WHERE id = $6";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
-        conn.execute_params(
-            sql,
-            &[
-                &project.description,
-                &metadata_json,
-                &project.visible,
-                &project.adult,
-                &now_utc,
-                &project_id,
-            ],
-        )
-        .await
-        .map_err(|e| to_error(e, Some(project_id.to_string())))?;
+        let affected = conn
+            .execute_params(
+                sql,
+                &[
+                    &project.description,
+                    &metadata_json,
+                    &project.visible,
+                    &project.adult,
+                    &now_utc,
+                    &project_id,
+                ],
+            )
+            .await
+            .map_err(|e| to_error(e, Some(project_id.to_string())))?;
+
+        if affected.rows_affected() == Some(0) {
+            return Err(Error::EntityNotFound(format!(
+                "project {project_id} not found"
+            )));
+        }
 
         Ok(())
     }
@@ -455,9 +476,16 @@ impl IProjectRepository for ProjectRepository {
         let sql = "DELETE FROM project WHERE id = $1 ";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
-        conn.execute_params(sql, &[&project_id])
+        let affected = conn
+            .execute_params(sql, &[&project_id])
             .await
             .map_err(|e| to_error(e, Some(project_id.to_string())))?;
+
+        if affected.rows_affected() == Some(0) {
+            return Err(Error::EntityNotFound(format!(
+                "project {project_id} not found"
+            )));
+        }
 
         Ok(())
     }

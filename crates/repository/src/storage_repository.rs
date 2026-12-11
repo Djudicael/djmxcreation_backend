@@ -26,14 +26,14 @@ impl IStorageRepository for StorageRepository {
         &self,
         bucket_name: &str,
         file_name: &str,
-        file: &[u8],
+        file: Vec<u8>,
     ) -> Result<(), Error> {
         self.client
             .inner
             .put_object()
             .bucket(bucket_name)
             .key(file_name)
-            .body(ByteStream::from(file.to_vec()))
+            .body(ByteStream::from(file))
             .send()
             .await
             .map_err(|e| {

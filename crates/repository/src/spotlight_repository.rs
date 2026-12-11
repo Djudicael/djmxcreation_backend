@@ -69,7 +69,7 @@ impl ISpotlightRepository for SpotlightRepository {
         inserted.created_on,
         c.content AS thumbnail
     FROM inserted
-    LEFT JOIN project p ON p.id = inserted.project_id
+    INNER JOIN project p ON p.id = inserted.project_id
     LEFT JOIN project_content_thumbnail c ON c.project_id = inserted.project_id";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
@@ -98,7 +98,7 @@ impl ISpotlightRepository for SpotlightRepository {
         Ok(spotlight_dto)
     }
 
-    async fn get_spotlights(&self) -> Result<Vec<SpotlightDto>, Error> {
+    async fn get_spotlights(&self, include_hidden: bool) -> Result<Vec<SpotlightDto>, Error> {
         let sql = "SELECT
         ps.id,
         ps.project_id,
@@ -107,13 +107,14 @@ impl ISpotlightRepository for SpotlightRepository {
         ps.created_on,
         c.content AS thumbnail
     FROM project_spotlight ps
-    LEFT JOIN project p ON p.id = ps.project_id
-    LEFT JOIN project_content_thumbnail c ON c.project_id = ps.project_id";
+    INNER JOIN project p ON p.id = ps.project_id
+    LEFT JOIN project_content_thumbnail c ON c.project_id = ps.project_id
+    WHERE ($1 OR p.visible IS TRUE)";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
 
         let result = conn
-            .query(sql)
+            .query_params(sql, &[&include_hidden])
             .await
             .map_err(|error| to_error(error, None))?;
 
@@ -126,7 +127,11 @@ impl ISpotlightRepository for SpotlightRepository {
         Ok(spotlights)
     }
 
-    async fn get_spotlight(&self, id: Uuid) -> Result<Option<SpotlightDto>, Error> {
+    async fn get_spotlight(
+        &self,
+        id: Uuid,
+        include_hidden: bool,
+    ) -> Result<Option<SpotlightDto>, Error> {
         let sql = "SELECT
         ps.id,
         ps.project_id,
@@ -135,14 +140,14 @@ impl ISpotlightRepository for SpotlightRepository {
         ps.created_on,
         c.content AS thumbnail
     FROM project_spotlight ps
-    LEFT JOIN project p ON p.id = ps.project_id
+    INNER JOIN project p ON p.id = ps.project_id
     LEFT JOIN project_content_thumbnail c ON c.project_id = ps.project_id
-    WHERE ps.id = $1";
+    WHERE ps.id = $1 AND ($2 OR p.visible IS TRUE)";
 
         let mut conn = self.config.connect().await.map_err(|e| to_error(e, None))?;
 
         let row = conn
-            .query_params(sql, &[&id])
+            .query_params(sql, &[&id, &include_hidden])
             .await
             .map_err(|error| {
                 to_error(

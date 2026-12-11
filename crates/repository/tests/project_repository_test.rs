@@ -1,5 +1,6 @@
 use app_core::dto::{content_dto::ContentDto, metadata_dto::MetadataDto, project_dto::ProjectDto};
 use app_core::project::project_repository::IProjectRepository;
+use app_error::Error;
 use repository::project_repository::ProjectRepository;
 use serde_json::json;
 use test_util::shared_harness::shared_postgres;
@@ -38,6 +39,18 @@ async fn test_project_crud_operations() {
 
     // test for non-existent project
     let non_existent_id = Uuid::new_v4();
+    assert!(
+        !ctx.repo
+            .project_exists(non_existent_id)
+            .await
+            .expect("Failed to check non-existent project")
+    );
+    assert!(
+        ctx.repo
+            .project_exists(ctx.id)
+            .await
+            .expect("Failed to check existing project")
+    );
     let non_existent_project = ctx
         .repo
         .get_project_by_id(non_existent_id)
@@ -105,6 +118,15 @@ async fn test_project_crud_operations() {
         "Updated Project",
     );
 
+    // A visible project without content must not inflate total_pages.
+    let empty_page = ctx
+        .repo
+        .get_projects_with_filter(1, 1, Some(false), true)
+        .await
+        .expect("Failed to query empty filtered page");
+    assert_eq!(empty_page.projects.len(), 0);
+    assert_eq!(empty_page.total_pages, 0);
+
     // Test 3: Add project content
     let content = ContentDto {
         details: Default::default(),
@@ -120,6 +142,23 @@ async fn test_project_crud_operations() {
         .await
         .expect("Failed to add content");
     assert!(content_result.content.is_some());
+
+    // Fallback thumbnail (before explicit thumbnail is set) must carry the content ID.
+    let fallback_page = ctx
+        .repo
+        .get_projects_with_filter(1, 10, Some(false), true)
+        .await
+        .expect("Failed to get filtered projects with fallback thumbnail");
+    let listed_project = fallback_page
+        .projects
+        .iter()
+        .find(|p| p.id == Some(ctx.id))
+        .expect("Project with content should be listed");
+    assert_eq!(
+        listed_project.thumbnail.as_ref().and_then(|t| t.id),
+        content_result.id,
+        "Fallback thumbnail should expose the content row ID for optimization lookup"
+    );
 
     let loaded = ctx.repo.get_project_by_id(ctx.id).await.unwrap().unwrap();
     assert_eq!(loaded.contents.len(), 1);
@@ -304,6 +343,23 @@ async fn test_error_cases() {
         .await
         .expect("Failed to query project");
     assert!(result.is_none());
+
+    assert!(matches!(
+        ctx.repo
+            .update_project_entity(non_existent_id, &ProjectDto::new())
+            .await,
+        Err(Error::EntityNotFound(_))
+    ));
+    assert!(matches!(
+        ctx.repo.delete_project_by_id(non_existent_id).await,
+        Err(Error::EntityNotFound(_))
+    ));
+    assert!(matches!(
+        ctx.repo
+            .get_projects_with_filter(i64::MAX, 10, None, true)
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
 
     let result = ctx
         .repo

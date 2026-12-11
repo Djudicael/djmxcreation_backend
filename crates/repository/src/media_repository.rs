@@ -30,6 +30,12 @@ struct Session {
     status: String,
 }
 
+enum CompleteOutcome {
+    Saved,
+    AlreadyComplete,
+    MissingOrCancelled,
+}
+
 #[async_trait]
 impl IMediaRepository for MediaRepository {
     async fn reorder(&self, project: Uuid, order: MediaOrder) -> Result<(), Error> {
@@ -52,7 +58,7 @@ impl IMediaRepository for MediaRepository {
             let rows = txn.query_params("SELECT id FROM project_content WHERE project_id=$1 ORDER BY COALESCE((content->'details'->>'position')::int,0),created_on,id FOR UPDATE", &[&project]).await?;
             let current: Vec<Uuid> = rows.into_rows().iter().map(|row| row.get_by_name("id")).collect::<Result<_,_>>()?;
             if current != order.previous { return Ok(false); }
-            txn.query_params("UPDATE project_content pc SET content=jsonb_set(pc.content,'{details}',COALESCE(pc.content->'details','{}'::jsonb)||jsonb_build_object('position',ord.position-1)) FROM jsonb_array_elements_text($2) WITH ORDINALITY AS ord(id,position) WHERE pc.project_id=$1 AND pc.id::text=ord.id", &[&project,&data]).await?;
+            txn.query_params("UPDATE project_content pc SET content=jsonb_set(pc.content,'{details}',COALESCE(pc.content->'details','{}'::jsonb)||jsonb_build_object('position',ord.position-1)) FROM jsonb_array_elements_text($2) WITH ORDINALITY AS ord(id,position) WHERE pc.project_id=$1 AND pc.id=ord.id::uuid", &[&project,&data]).await?;
             Ok(true)
         }).await.map_err(|e| to_error(e, None))?;
         if !saved {
@@ -72,32 +78,10 @@ impl IMediaRepository for MediaRepository {
         self.edit_inner(project, content, details).await
     }
     async fn complete(&self, project: Uuid, session: Uuid) -> Result<Uuid, Error> {
-        let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        let lock = session.to_string();
-        conn.with_transaction(async |txn| {
-            txn.query_params(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[&lock],
-            )
-            .await?;
-            Ok(self.complete_inner(project, session).await)
-        })
-        .await
-        .map_err(|e| to_error(e, None))?
+        self.complete_inner(project, session).await
     }
     async fn abort(&self, project: Uuid, session: Uuid) -> Result<(), Error> {
-        let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        let lock = session.to_string();
-        conn.with_transaction(async |txn| {
-            txn.query_params(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[&lock],
-            )
-            .await?;
-            Ok(self.abort_inner(project, session).await)
-        })
-        .await
-        .map_err(|e| to_error(e, None))?
+        self.abort_inner(project, session).await
     }
 }
 
@@ -140,16 +124,27 @@ impl MediaRepository {
     }
 
     async fn cleanup_expired(&self) -> Result<(), Error> {
-        let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        let rows = conn.query("SELECT id,object_key,upload_id FROM media_upload WHERE status='pending' AND expires_at <= NOW() LIMIT 20").await.map_err(|e| to_error(e, None))?;
-        for row in rows.into_rows() {
-            let id: Uuid = row.get_by_name("id").map_err(|e| to_error(e, None))?;
-            let key: String = row
-                .get_by_name("object_key")
-                .map_err(|e| to_error(e, None))?;
-            let upload: String = row
-                .get_by_name("upload_id")
-                .map_err(|e| to_error(e, None))?;
+        let expired: Vec<(Uuid, String, String)> = {
+            let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
+            let rows = conn.query("SELECT id,object_key,upload_id FROM media_upload WHERE status='pending' AND expires_at <= NOW() LIMIT 20").await.map_err(|e| to_error(e, None))?;
+            rows.into_rows()
+                .into_iter()
+                .map(|row| {
+                    Ok((
+                        row.get_by_name("id").map_err(|e| to_error(e, None))?,
+                        row.get_by_name("object_key")
+                            .map_err(|e| to_error(e, None))?,
+                        row.get_by_name("upload_id")
+                            .map_err(|e| to_error(e, None))?,
+                    ))
+                })
+                .collect::<Result<_, Error>>()?
+        };
+        if expired.is_empty() {
+            return Ok(());
+        }
+        let mut aborted = Vec::new();
+        for (id, key, upload) in expired {
             if self
                 .storage
                 .inner
@@ -161,14 +156,70 @@ impl MediaRepository {
                 .await
                 .is_ok()
             {
-                conn.query_params(
-                    "UPDATE media_upload SET status='cancelled' WHERE id=$1 AND status='pending'",
-                    &[&id],
-                )
-                .await
-                .map_err(|e| to_error(e, None))?;
+                aborted.push(id);
             }
         }
+        if !aborted.is_empty() {
+            let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
+            let ids = json!(aborted);
+            conn.execute_params(
+                "UPDATE media_upload SET status='cancelled' WHERE status='pending' AND id IN (SELECT (jsonb_array_elements_text($1))::uuid)",
+                &[&ids],
+            )
+            .await
+            .map_err(|e| to_error(e, None))?;
+        }
+        Ok(())
+    }
+
+    async fn assemble_multipart(&self, session: &Session) -> Result<(), Error> {
+        let listed = self
+            .storage
+            .inner
+            .list_parts()
+            .bucket(&self.bucket)
+            .key(&session.key)
+            .upload_id(&session.upload)
+            .send()
+            .await
+            .map_err(|_| Error::StorageUpload)?;
+        let count = (session.size + PART_SIZE - 1) / PART_SIZE;
+        if listed.is_truncated() == Some(true) || listed.parts().len() as i64 != count {
+            return Err(invalid("Upload is incomplete. Retry the missing parts."));
+        }
+        let mut parts = Vec::with_capacity(listed.parts().len());
+        for (index, part) in listed.parts().iter().enumerate() {
+            let number = index as i32 + 1;
+            let expected = PART_SIZE.min(session.size - i64::from(number - 1) * PART_SIZE);
+            if part.part_number() != Some(number)
+                || part.size() != Some(expected)
+                || part.e_tag().is_none()
+            {
+                return Err(invalid(
+                    "Uploaded part size does not match the declared file.",
+                ));
+            }
+            parts.push(
+                CompletedPart::builder()
+                    .part_number(number)
+                    .e_tag(part.e_tag().unwrap_or_default())
+                    .build(),
+            );
+        }
+        self.storage
+            .inner
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&session.key)
+            .upload_id(&session.upload)
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            )
+            .send()
+            .await
+            .map_err(|_| Error::StorageUpload)?;
         Ok(())
     }
 }
@@ -201,15 +252,17 @@ impl MediaRepository {
                 "Maximum file size: 2 GiB for video, 32 MiB for images.",
             ));
         }
-        let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        if conn
-            .query_params("SELECT id FROM project WHERE id=$1", &[&project])
-            .await
-            .map_err(|e| to_error(e, None))?
-            .into_rows()
-            .is_empty()
         {
-            return Err(Error::EntityNotFound("Project not found".into()));
+            let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
+            if conn
+                .query_params("SELECT 1 FROM project WHERE id=$1", &[&project])
+                .await
+                .map_err(|e| to_error(e, None))?
+                .into_rows()
+                .is_empty()
+            {
+                return Err(Error::EntityNotFound("Project not found".into()));
+            }
         }
         // Best effort bounded cleanup; storage lifecycle rules handle abandoned sessions as well.
         if let Err(error) = self.cleanup_expired().await {
@@ -229,8 +282,15 @@ impl MediaRepository {
             .await
             .map_err(|_| Error::StorageUpload)?;
         let upload = created.upload_id().ok_or(Error::StorageUpload)?.to_owned();
-        let result = conn.query_params("INSERT INTO media_upload(id,project_id,object_key,upload_id,mime_type,file_size) VALUES($1,$2,$3,$4,$5,$6)", &[&id,&project,&key,&upload,&request.mime_type,&request.size]).await;
-        if let Err(error) = result {
+        let insert_result = {
+            let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
+            conn.query_params(
+                "INSERT INTO media_upload(id,project_id,object_key,upload_id,mime_type,file_size) VALUES($1,$2,$3,$4,$5,$6)",
+                &[&id, &project, &key, &upload, &request.mime_type, &request.size],
+            )
+            .await
+        };
+        if let Err(error) = insert_result {
             let _ = self
                 .storage
                 .inner
@@ -284,65 +344,9 @@ impl MediaRepository {
         if session.status != "pending" {
             return Err(invalid("Upload was cancelled."));
         }
-        // HEAD also recovers a completed object when the previous DB commit/response failed.
-        let existing = self
-            .storage
-            .inner
-            .head_object()
-            .bucket(&self.bucket)
-            .key(&session.key)
-            .send()
-            .await;
-        if existing.is_err() {
-            let listed = self
-                .storage
-                .inner
-                .list_parts()
-                .bucket(&self.bucket)
-                .key(&session.key)
-                .upload_id(&session.upload)
-                .send()
-                .await
-                .map_err(|_| Error::StorageUpload)?;
-            let count = (session.size + PART_SIZE - 1) / PART_SIZE;
-            if listed.is_truncated() == Some(true) || listed.parts().len() as i64 != count {
-                return Err(invalid("Upload is incomplete. Retry the missing parts."));
-            }
-            let mut parts = Vec::new();
-            for (index, part) in listed.parts().iter().enumerate() {
-                let number = index as i32 + 1;
-                let expected = PART_SIZE.min(session.size - i64::from(number - 1) * PART_SIZE);
-                if part.part_number() != Some(number)
-                    || part.size() != Some(expected)
-                    || part.e_tag().is_none()
-                {
-                    return Err(invalid(
-                        "Uploaded part size does not match the declared file.",
-                    ));
-                }
-                parts.push(
-                    CompletedPart::builder()
-                        .part_number(number)
-                        .e_tag(part.e_tag().unwrap_or_default())
-                        .build(),
-                );
-            }
-            self.storage
-                .inner
-                .complete_multipart_upload()
-                .bucket(&self.bucket)
-                .key(&session.key)
-                .upload_id(&session.upload)
-                .multipart_upload(
-                    CompletedMultipartUpload::builder()
-                        .set_parts(Some(parts))
-                        .build(),
-                )
-                .send()
-                .await
-                .map_err(|_| Error::StorageUpload)?;
-        }
-        let head = self
+        // Perform all S3 work outside any database transaction so PgBouncer
+        // server connections are never held while waiting on object storage.
+        let head = match self
             .storage
             .inner
             .head_object()
@@ -350,34 +354,98 @@ impl MediaRepository {
             .key(&session.key)
             .send()
             .await
-            .map_err(|_| Error::StorageUpload)?;
+        {
+            Ok(head) => head,
+            Err(_) => {
+                if let Err(err) = self.assemble_multipart(&session).await {
+                    // A concurrent completion may have already finalized the multipart upload.
+                    match self
+                        .storage
+                        .inner
+                        .head_object()
+                        .bucket(&self.bucket)
+                        .key(&session.key)
+                        .send()
+                        .await
+                    {
+                        Ok(head) => head,
+                        Err(_) => return Err(err),
+                    }
+                } else {
+                    self.storage
+                        .inner
+                        .head_object()
+                        .bucket(&self.bucket)
+                        .key(&session.key)
+                        .send()
+                        .await
+                        .map_err(|_| Error::StorageUpload)?
+                }
+            }
+        };
         if head.content_length() != Some(session.size)
             || head.content_type() != Some(session.mime.as_str())
         {
             return Err(invalid("Uploaded object does not match the declared file."));
         }
         let content = json!({ "bucket_name": self.bucket, "file_name": session.key, "mime_type": session.mime });
-        let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        let saved = conn.with_transaction(async |txn| {
-            txn.query_params("INSERT INTO project_content(id,project_id,content,created_on) SELECT id,project_id,$3,NOW() FROM media_upload WHERE id=$1 AND project_id=$2 AND status='pending' ON CONFLICT(id) DO NOTHING", &[&id,&project,&content]).await?;
-            if app_core::optimization::enabled() { txn.query_params("SELECT enqueue_media_optimization($1)", &[&id]).await?; }
-            let rows = txn.query_params("UPDATE media_upload SET status='complete' WHERE id=$1 AND project_id=$2 AND status='pending' RETURNING id", &[&id,&project]).await?;
-            Ok(!rows.into_rows().is_empty())
-        }).await.map_err(|e| to_error(e, None))?;
-        if !saved {
-            let _ = self
-                .storage
-                .inner
-                .delete_object()
-                .bucket(&self.bucket)
-                .key(&session.key)
-                .send()
-                .await;
-            return Err(Error::EntityNotFound(
-                "Project or upload no longer exists".into(),
-            ));
+        let outcome = {
+            let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
+            conn.with_transaction(async |txn| {
+                let row = txn
+                    .query_params(
+                        "SELECT status FROM media_upload WHERE id=$1 AND project_id=$2 FOR UPDATE",
+                        &[&id, &project],
+                    )
+                    .await?
+                    .into_rows()
+                    .into_iter()
+                    .next();
+                let Some(row) = row else {
+                    return Ok(CompleteOutcome::MissingOrCancelled);
+                };
+                let status: String = row.get_by_name("status")?;
+                if status == "complete" {
+                    return Ok(CompleteOutcome::AlreadyComplete);
+                }
+                if status != "pending" {
+                    return Ok(CompleteOutcome::MissingOrCancelled);
+                }
+                txn.query_params(
+                    "INSERT INTO project_content(id,project_id,content,created_on) VALUES($1,$2,$3,NOW()) ON CONFLICT(id) DO NOTHING",
+                    &[&id, &project, &content],
+                )
+                .await?;
+                if app_core::optimization::enabled() {
+                    txn.query_params("SELECT enqueue_media_optimization($1)", &[&id])
+                        .await?;
+                }
+                txn.query_params(
+                    "UPDATE media_upload SET status='complete' WHERE id=$1 AND project_id=$2",
+                    &[&id, &project],
+                )
+                .await?;
+                Ok(CompleteOutcome::Saved)
+            })
+            .await
+            .map_err(|e| to_error(e, None))?
+        };
+        match outcome {
+            CompleteOutcome::Saved | CompleteOutcome::AlreadyComplete => Ok(id),
+            CompleteOutcome::MissingOrCancelled => {
+                let _ = self
+                    .storage
+                    .inner
+                    .delete_object()
+                    .bucket(&self.bucket)
+                    .key(&session.key)
+                    .send()
+                    .await;
+                Err(Error::EntityNotFound(
+                    "Project or upload no longer exists".into(),
+                ))
+            }
         }
-        Ok(id)
     }
 
     async fn abort_inner(&self, project: Uuid, id: Uuid) -> Result<(), Error> {
@@ -414,12 +482,40 @@ impl MediaRepository {
             .await
             .map_err(|_| Error::StorageUpload)?;
         let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        conn.query_params(
-            "UPDATE media_upload SET status='cancelled' WHERE id=$1 AND project_id=$2",
-            &[&id, &project],
-        )
-        .await
-        .map_err(|e| to_error(e, None))?;
+        let cancelled = conn
+            .with_transaction(async |txn| {
+                let row = txn
+                    .query_params(
+                        "SELECT status FROM media_upload WHERE id=$1 AND project_id=$2 FOR UPDATE",
+                        &[&id, &project],
+                    )
+                    .await?
+                    .into_rows()
+                    .into_iter()
+                    .next();
+                let Some(row) = row else {
+                    return Ok(true);
+                };
+                let status: String = row.get_by_name("status")?;
+                if status == "complete" {
+                    return Ok(false);
+                }
+                if status == "pending" {
+                    txn.query_params(
+                        "UPDATE media_upload SET status='cancelled' WHERE id=$1 AND project_id=$2",
+                        &[&id, &project],
+                    )
+                    .await?;
+                }
+                Ok(true)
+            })
+            .await
+            .map_err(|e| to_error(e, None))?;
+        if !cancelled {
+            return Err(invalid(
+                "Upload already completed. Delete the media instead.",
+            ));
+        }
         Ok(())
     }
 

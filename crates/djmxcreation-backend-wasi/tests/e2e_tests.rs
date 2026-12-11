@@ -3,9 +3,11 @@ use axum_test::TestServer;
 use serde_json::json;
 use std::env;
 use std::sync::Once;
+use std::sync::atomic::Ordering;
 
 #[allow(dead_code)]
 mod support;
+use djmxcreation_backend_wasi::auth::AuthError;
 use djmxcreation_backend_wasi::server::starter::build_router_with_auth;
 
 static INIT: Once = Once::new();
@@ -175,11 +177,20 @@ async fn anonymous_requests_cannot_administer_or_read_hidden_projects() {
         .get(&format!("/api/portfolio/v1/projects/{id}"))
         .await
         .assert_status_not_found();
+    // Omitting pagination query params should use defaults instead of returning 400.
+    server
+        .get("/api/portfolio/v2/projects")
+        .await
+        .assert_status_ok();
     server
         .get("/api/portfolio/v2/projects?page=1&size=10&visible=true")
         .await
         .assert_status_ok();
-    server.get("/api/about/v1/me").await.assert_status_ok();
+    let about = server.get("/api/about/v1/me").await;
+    about.assert_status_ok();
+    about.assert_header("x-content-type-options", "nosniff");
+    about.assert_header("referrer-policy", "no-referrer");
+    about.assert_header("x-frame-options", "DENY");
     server
         .get("/api/contact/v1/information")
         .await
@@ -193,6 +204,11 @@ async fn anonymous_requests_cannot_administer_or_read_hidden_projects() {
         .delete(&format!("/api/portfolio/v1/projects/{id}"))
         .await
         .assert_status_ok();
+    // Deleting a non-existent project must return 404, not 200.
+    server
+        .delete(&format!("/api/portfolio/v1/projects/{id}"))
+        .await
+        .assert_status_not_found();
 }
 
 #[tokio::test]
@@ -294,7 +310,7 @@ async fn wasi_e2e_project_crud() {
 
 #[tokio::test]
 async fn wasi_e2e_spotlight_flow() {
-    let server = test_app().await;
+    let (mut server, hub) = test_app_with_identity().await;
 
     let response = server
         .post("/api/portfolio/v1/projects")
@@ -312,8 +328,38 @@ async fn wasi_e2e_spotlight_flow() {
     let body = response.json::<serde_json::Value>();
     let spotlight_id = body["id"].as_str().unwrap().to_string();
 
+    // Anonymous callers must NOT see spotlights for hidden (unpublished) projects.
+    server.clear_headers();
+    let anon_list = server.get("/api/portfolio/v1/projects/spotlights").await;
+    anon_list.assert_status_ok();
+    assert!(
+        anon_list
+            .json::<serde_json::Value>()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["id"].as_str() != Some(spotlight_id.as_str())),
+        "hidden spotlight leaked to anonymous list"
+    );
+    server
+        .get(&format!(
+            "/api/portfolio/v1/projects/spotlights/{spotlight_id}"
+        ))
+        .await
+        .assert_status_not_found();
+
+    // Admins still see draft spotlights.
+    server.add_header("Authorization", format!("Bearer {}", hub.token()));
     let response = server.get("/api/portfolio/v1/projects/spotlights").await;
     response.assert_status_ok();
+    assert!(
+        response
+            .json::<serde_json::Value>()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"].as_str() == Some(spotlight_id.as_str()))
+    );
 
     let response = server
         .get(&format!(
@@ -322,6 +368,25 @@ async fn wasi_e2e_spotlight_flow() {
         .await;
     response.assert_status_ok();
 
+    // Publishing the project makes the spotlight visible to anonymous callers.
+    server
+        .put(&format!("/api/portfolio/v1/projects/{project_id}"))
+        .json(&json!({
+            "metadata": {"title": "Spotlight WASI", "subTitle": "Spot", "client": "Light"},
+            "visible": true,
+            "adult": false
+        }))
+        .await
+        .assert_status_ok();
+    server.clear_headers();
+    server
+        .get(&format!(
+            "/api/portfolio/v1/projects/spotlights/{spotlight_id}"
+        ))
+        .await
+        .assert_status_ok();
+
+    server.add_header("Authorization", format!("Bearer {}", hub.token()));
     let response = server
         .delete(&format!(
             "/api/portfolio/v1/projects/spotlights/{spotlight_id}"
@@ -336,9 +401,60 @@ async fn wasi_e2e_spotlight_flow() {
 
 #[tokio::test]
 async fn wasi_e2e_metrics_endpoint() {
-    let server = test_app().await;
+    let (mut server, hub) = test_app_with_identity().await;
+    // Metrics must require admin authentication.
+    server.clear_headers();
+    server.get("/metrics").await.assert_status_unauthorized();
+
+    server.add_header("Authorization", format!("Bearer {}", hub.token()));
     let response = server.get("/metrics").await;
     response.assert_status_ok();
+}
+
+#[tokio::test]
+async fn invalid_multipart_returns_client_error_not_500() {
+    let server = test_app().await;
+    let project_id = uuid::Uuid::new_v4();
+    let response = server
+        .patch(&format!("/api/portfolio/v1/projects/{project_id}/contents"))
+        .add_header("content-type", "multipart/form-data; boundary=broken")
+        .bytes("not valid multipart".into())
+        .await;
+    response.assert_status_bad_request();
+}
+
+#[tokio::test]
+async fn shared_postgres_jwks_cache_prevents_per_instance_idp_calls() {
+    let (db, _) = test_util::shared_harness::shared_postgres().await;
+    let hub = support::Hub::start().await;
+
+    // First verifier (simulating WASI instance #1) fetches JWKS and stores it in PostgreSQL.
+    let verifier_a = hub.verifier().with_db_cache(db.clone());
+    assert!(verifier_a.verify(&hub.token()).await.unwrap().is_some());
+    assert_eq!(hub.requests.load(Ordering::SeqCst), 1);
+
+    // Second fresh verifier (simulating WASI instance #2) reuses the PostgreSQL cache.
+    let verifier_b = hub.verifier().with_db_cache(db.clone());
+    assert!(verifier_b.verify(&hub.token()).await.unwrap().is_some());
+    assert_eq!(
+        hub.requests.load(Ordering::SeqCst),
+        1,
+        "second verifier instance must reuse PostgreSQL JWKS cache"
+    );
+
+    // Third fresh verifier seeing an attacker-supplied unknown kid is throttled by PostgreSQL.
+    let verifier_c = hub.verifier().with_db_cache(db);
+    assert!(matches!(
+        verifier_c
+            .verify(&support::sign(&hub.claims(), "attacker-random-kid"))
+            .await,
+        Err(AuthError::Unauthorized)
+    ));
+    assert_eq!(
+        hub.requests.load(Ordering::SeqCst),
+        1,
+        "unknown kid on fresh instance must respect PostgreSQL refresh throttle"
+    );
 }
 
 #[tokio::test]

@@ -16,7 +16,8 @@ pub trait IAboutMeService {
         &self,
         id: Uuid,
         file_name: String,
-        file: &[u8],
+        mime_type: Option<String>,
+        file: Vec<u8>,
     ) -> Result<(), Error>;
     async fn delete_photo(&self, id: Uuid) -> Result<(), Error>;
 }

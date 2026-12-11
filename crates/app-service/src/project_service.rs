@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet};
+
 use app_core::{
     dto::{
         content_dto::ContentDto, metadata_dto::MetadataDto, project_content_dto::ProjectContentDto,
         project_dto::ProjectDto, projects_dto::ProjectsDto, spotlight_dto::SpotlightDto,
     },
     mapper::project_mapper::to_view,
+    optimization::ImageOptimization,
     project::{project_repository::DynIProjectRepository, project_service::IProjectService},
     spotlight::spotlight_repository::DynISpotlightRepository,
     storage::storage_repository::DynIStorageRepository,
@@ -52,13 +55,21 @@ impl ProjectService {
         self
     }
 
-    async fn image_info(
-        &self,
-        id: Option<Uuid>,
-    ) -> Option<app_core::optimization::ImageOptimization> {
-        let processing = self.media_processing.as_ref()?;
-        let id = id?;
-        processing.images(&[id]).await.ok()?.remove(&id)
+    async fn ensure_project_exists(&self, id: Uuid) -> Result<(), Error> {
+        if !self.project_repository.project_exists(id).await? {
+            return Err(Error::EntityNotFound(format!("project {id} not found")));
+        }
+        Ok(())
+    }
+
+    async fn batch_image_info(&self, ids: &[Uuid]) -> HashMap<Uuid, ImageOptimization> {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let Some(processing) = &self.media_processing else {
+            return HashMap::new();
+        };
+        processing.images(ids).await.unwrap_or_default()
     }
 
     async fn cleanup_media(&self) {
@@ -83,16 +94,26 @@ impl ProjectService {
         }
     }
 
-    async fn to_spotlight_view(&self, spotlight: &SpotlightDto) -> Result<SpotlightView, Error> {
-        let thumbnail = match &spotlight.thumbnail {
-            Some(photo) => {
-                let url = self.resolve_url(&photo.file_name).await;
-                let mut view = ContentView::new(photo.id, photo.mime_type.clone(), url);
-                view.optimization = self.image_info(photo.id).await;
-                Some(view)
-            }
-            None => None,
-        };
+    async fn to_thumbnail_view(
+        &self,
+        thumbnail: Option<&ContentDto>,
+        optimizations: &HashMap<Uuid, ImageOptimization>,
+    ) -> Option<ContentView> {
+        let photo = thumbnail?;
+        let url = self.resolve_url(&photo.file_name).await;
+        let mut view = ContentView::new(photo.id, photo.mime_type.clone(), url);
+        view.optimization = photo.id.and_then(|id| optimizations.get(&id).cloned());
+        Some(view)
+    }
+
+    async fn to_spotlight_view(
+        &self,
+        spotlight: &SpotlightDto,
+        optimizations: &HashMap<Uuid, ImageOptimization>,
+    ) -> Result<SpotlightView, Error> {
+        let thumbnail = self
+            .to_thumbnail_view(spotlight.thumbnail.as_ref(), optimizations)
+            .await;
 
         Ok(SpotlightView::new(
             spotlight.id,
@@ -104,12 +125,11 @@ impl ProjectService {
         ))
     }
 
-    async fn to_contents(&self, project_contents: &[ProjectContentDto]) -> Vec<ContentView> {
-        let ids: Vec<_> = project_contents.iter().filter_map(|item| item.id).collect();
-        let optimizations = match &self.media_processing {
-            Some(processing) => processing.images(&ids).await.unwrap_or_default(),
-            None => Default::default(),
-        };
+    async fn to_contents(
+        &self,
+        project_contents: &[ProjectContentDto],
+        optimizations: &HashMap<Uuid, ImageOptimization>,
+    ) -> Vec<ContentView> {
         let futures: Vec<_> = project_contents
             .iter()
             .filter_map(|dto| {
@@ -118,7 +138,6 @@ impl ProjectService {
                     let mime_type = photo.mime_type.clone();
                     let file_name = photo.file_name.clone();
                     let details = photo.details.clone();
-                    let optimizations = &optimizations;
                     async move {
                         let url = self.resolve_url(&file_name).await;
                         let mut view = ContentView::new(id, mime_type, url);
@@ -171,18 +190,32 @@ impl IProjectService for ProjectService {
         &self,
         id: Uuid,
         file_name: String,
-        file: &[u8],
+        mime_type: Option<String>,
+        file: Vec<u8>,
     ) -> Result<ContentView, Error> {
-        let _ = self.project_repository.get_project_by_id(id).await?;
+        self.ensure_project_exists(id).await?;
         let key = format!("{}/{}", self.bucket, file_name);
-        let content = ContentDto::new(None, self.bucket.clone(), key.clone(), None);
+        let content = ContentDto::new(None, self.bucket.clone(), key.clone(), mime_type);
         self.storage_repository
             .upload_file(&self.bucket, &key, file)
             .await?;
-        let content_dto = self
+        let content_dto = match self
             .project_repository
             .add_project_content(id, &content)
-            .await?;
+            .await
+        {
+            Ok(dto) => dto,
+            Err(err) => {
+                if let Err(cleanup_err) = self
+                    .storage_repository
+                    .remove_object(&self.bucket, &key)
+                    .await
+                {
+                    warn!(file = %key, error = ?cleanup_err, "failed to remove orphaned upload after DB failure");
+                }
+                return Err(err);
+            }
+        };
         let (url, mime_type) = match content_dto.content {
             Some(ref photo) => (
                 self.resolve_url(&photo.file_name).await,
@@ -198,7 +231,7 @@ impl IProjectService for ProjectService {
         id: Uuid,
         content_id: Uuid,
     ) -> Result<ContentView, Error> {
-        let _ = self.project_repository.get_project_by_id(id).await?;
+        self.ensure_project_exists(id).await?;
         let project_content = self
             .project_repository
             .get_projects_content_by_id(id, content_id)
@@ -232,10 +265,7 @@ impl IProjectService for ProjectService {
     }
 
     async fn update_project(&self, id: Uuid, project: &ProjectDto) -> Result<(), Error> {
-        self.project_repository
-            .get_project_by_id(id)
-            .await?
-            .ok_or_else(|| Error::EntityNotFound(format!("project {id} not found")))?;
+        self.ensure_project_exists(id).await?;
         self.project_repository
             .update_project_entity(id, project)
             .await
@@ -248,20 +278,23 @@ impl IProjectService for ProjectService {
             .await?
             .ok_or_else(|| Error::EntityNotFound(format!("project {id} not found")))?;
 
-        let mut project_view = ProjectView::from(project_entity.clone());
-        let contents = self.to_contents(&project_entity.contents).await;
+        let ids: Vec<Uuid> = project_entity
+            .contents
+            .iter()
+            .filter_map(|item| item.id)
+            .chain(project_entity.thumbnail.as_ref().and_then(|photo| photo.id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
 
-        let thumbnail = match project_entity.thumbnail {
-            Some(ref photo) => {
-                let url = self.resolve_url(&photo.file_name).await;
-                {
-                    let mut view = ContentView::new(photo.id, photo.mime_type.clone(), url);
-                    view.optimization = self.image_info(photo.id).await;
-                    Some(view)
-                }
-            }
-            None => None,
-        };
+        let mut project_view = ProjectView::from(project_entity.clone());
+        let contents = self
+            .to_contents(&project_entity.contents, &optimizations)
+            .await;
+        let thumbnail = self
+            .to_thumbnail_view(project_entity.thumbnail.as_ref(), &optimizations)
+            .await;
 
         project_view.contents = contents;
         project_view.thumbnail = thumbnail;
@@ -269,7 +302,7 @@ impl IProjectService for ProjectService {
     }
 
     async fn delete_project(&self, id: Uuid) -> Result<(), Error> {
-        let _ = self.project_repository.get_project_by_id(id).await?;
+        self.ensure_project_exists(id).await?;
         let project_contents = self.project_repository.get_projects_contents(id).await?;
         self.project_repository.delete_project_by_id(id).await?;
         if self.media_processing.is_some() {
@@ -297,10 +330,7 @@ impl IProjectService for ProjectService {
         project_id: Uuid,
         content_id: Uuid,
     ) -> Result<(), Error> {
-        self.project_repository
-            .get_project_by_id(project_id)
-            .await?
-            .ok_or_else(|| Error::EntityNotFound(format!("project {project_id} not found")))?;
+        self.ensure_project_exists(project_id).await?;
 
         let content_dto = self
             .project_repository
@@ -352,33 +382,41 @@ impl IProjectService for ProjectService {
     async fn get_portfolio_projects(&self) -> Result<Vec<ProjectView>, Error> {
         let projects = self.project_repository.get_projects().await?;
 
+        let ids: Vec<Uuid> = projects
+            .iter()
+            .flat_map(|project| {
+                project
+                    .contents
+                    .iter()
+                    .filter_map(|item| item.id)
+                    .chain(project.thumbnail.as_ref().and_then(|photo| photo.id))
+            })
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
+
         let futures: Vec<_> = projects
             .into_iter()
-            .map(|data| async move {
-                let contents = self.to_contents(&data.contents).await;
+            .map(|data| {
+                let optimizations = &optimizations;
+                async move {
+                    let contents = self.to_contents(&data.contents, optimizations).await;
+                    let thumbnail_view = self
+                        .to_thumbnail_view(data.thumbnail.as_ref(), optimizations)
+                        .await;
 
-                let thumbnail_view = match &data.thumbnail {
-                    Some(photo) => {
-                        let url = self.resolve_url(&photo.file_name).await;
-                        {
-                            let mut view = ContentView::new(photo.id, photo.mime_type.clone(), url);
-                            view.optimization = self.image_info(photo.id).await;
-                            Some(view)
-                        }
-                    }
-                    None => None,
-                };
-
-                ProjectView::new()
-                    .id(data.id)
-                    .description(data.description)
-                    .metadata(data.metadata)
-                    .visible(data.visible)
-                    .adult(data.adult)
-                    .created_on(data.created_on)
-                    .updated_on(data.updated_on)
-                    .thumbnail(thumbnail_view)
-                    .contents(contents)
+                    ProjectView::new()
+                        .id(data.id)
+                        .description(data.description)
+                        .metadata(data.metadata)
+                        .visible(data.visible)
+                        .adult(data.adult)
+                        .created_on(data.created_on)
+                        .updated_on(data.updated_on)
+                        .thumbnail(thumbnail_view)
+                        .contents(contents)
+                }
             })
             .collect();
 
@@ -401,30 +439,33 @@ impl IProjectService for ProjectService {
             .get_projects_with_filter(page, size, is_adult, is_visible)
             .await?;
 
+        let ids: Vec<Uuid> = projects
+            .iter()
+            .filter_map(|project| project.thumbnail.as_ref().and_then(|photo| photo.id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
+
         let futures: Vec<_> = projects
             .into_iter()
-            .map(|data| async move {
-                let thumbnail_view = match &data.thumbnail {
-                    Some(photo) => {
-                        let url = self.resolve_url(&photo.file_name).await;
-                        {
-                            let mut view = ContentView::new(photo.id, photo.mime_type.clone(), url);
-                            view.optimization = self.image_info(photo.id).await;
-                            Some(view)
-                        }
-                    }
-                    None => None,
-                };
+            .map(|data| {
+                let optimizations = &optimizations;
+                async move {
+                    let thumbnail_view = self
+                        .to_thumbnail_view(data.thumbnail.as_ref(), optimizations)
+                        .await;
 
-                ProjectWithThumbnailView::new(
-                    data.id,
-                    data.metadata,
-                    data.visible,
-                    data.adult,
-                    data.created_on,
-                    data.updated_on,
-                    thumbnail_view,
-                )
+                    ProjectWithThumbnailView::new(
+                        data.id,
+                        data.metadata,
+                        data.visible,
+                        data.adult,
+                        data.created_on,
+                        data.updated_on,
+                        thumbnail_view,
+                    )
+                }
             })
             .collect();
 
@@ -437,29 +478,55 @@ impl IProjectService for ProjectService {
     }
 
     async fn add_spotlight(&self, project_id: Uuid) -> Result<SpotlightView, Error> {
-        self.project_repository
-            .get_project_by_id(project_id)
-            .await?
-            .ok_or_else(|| Error::EntityNotFound(format!("project {project_id} not found")))?;
+        self.ensure_project_exists(project_id).await?;
         let spotlight = self.spotlight_repository.add_spotlight(project_id).await?;
-        self.to_spotlight_view(&spotlight).await
+        let ids: Vec<Uuid> = spotlight
+            .thumbnail
+            .as_ref()
+            .and_then(|photo| photo.id)
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
+        self.to_spotlight_view(&spotlight, &optimizations).await
     }
 
-    async fn get_spotlight(&self, spotlight_id: Uuid) -> Result<SpotlightView, Error> {
+    async fn get_spotlight(
+        &self,
+        spotlight_id: Uuid,
+        include_hidden: bool,
+    ) -> Result<SpotlightView, Error> {
         let spotlight = self
             .spotlight_repository
-            .get_spotlight(spotlight_id)
+            .get_spotlight(spotlight_id, include_hidden)
             .await?
             .ok_or_else(|| Error::EntityNotFound(format!("spotlight {spotlight_id} not found")))?;
-        self.to_spotlight_view(&spotlight).await
+        let ids: Vec<Uuid> = spotlight
+            .thumbnail
+            .as_ref()
+            .and_then(|photo| photo.id)
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
+        self.to_spotlight_view(&spotlight, &optimizations).await
     }
 
-    async fn get_spotlights(&self) -> Result<Vec<SpotlightView>, Error> {
-        let spotlights = self.spotlight_repository.get_spotlights().await?;
+    async fn get_spotlights(&self, include_hidden: bool) -> Result<Vec<SpotlightView>, Error> {
+        let spotlights = self
+            .spotlight_repository
+            .get_spotlights(include_hidden)
+            .await?;
+
+        let ids: Vec<Uuid> = spotlights
+            .iter()
+            .filter_map(|spotlight| spotlight.thumbnail.as_ref().and_then(|photo| photo.id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let optimizations = self.batch_image_info(&ids).await;
 
         let futures: Vec<_> = spotlights
             .iter()
-            .map(|data| self.to_spotlight_view(data))
+            .map(|data| self.to_spotlight_view(data, &optimizations))
             .collect();
 
         let results = join_all(futures).await;

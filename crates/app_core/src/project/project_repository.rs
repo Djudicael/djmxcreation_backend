@@ -15,6 +15,8 @@ use crate::dto::{
 pub trait IProjectRepository {
     async fn create(&self, metadata: &MetadataDto) -> Result<ProjectDto, Error>;
 
+    async fn project_exists(&self, id: Uuid) -> Result<bool, Error>;
+
     async fn add_project_content(
         &self,
         project_id: Uuid,

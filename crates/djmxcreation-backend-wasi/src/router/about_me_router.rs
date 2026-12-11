@@ -1,6 +1,7 @@
 use crate::{
-    error::error::ApiResult, service::service_register::ServiceRegister,
-    validation::validate_file_name,
+    error::error::{ApiResult, Error},
+    service::service_register::ServiceRegister,
+    validation::{detect_image_mime, validate_file_name},
 };
 use app_core::{
     about_me::about_me_service::DynIAboutMeService,
@@ -10,10 +11,13 @@ use app_core::{
 
 use axum::{
     Extension, Json, Router,
-    extract::{Multipart, Path},
+    extract::{DefaultBodyLimit, Multipart, Path},
     routing::{get, post, put},
 };
 use uuid::Uuid;
+
+/// Maximum allowed size for profile picture uploads (32 MiB).
+const MAX_PROFILE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct AboutMeRouter;
 
@@ -27,7 +31,8 @@ impl AboutMeRouter {
             )
             .route(
                 "/v1/me/{id}/image",
-                post(AboutMeRouter::add_image_profile_to_about_me),
+                post(AboutMeRouter::add_image_profile_to_about_me)
+                    .layer(DefaultBodyLimit::max(MAX_PROFILE_IMAGE_BYTES)),
             )
             .layer(Extension(service_register.about_me_service))
     }
@@ -62,20 +67,27 @@ impl AboutMeRouter {
         Path(id): Path<Uuid>,
         mut form: Multipart,
     ) -> ApiResult<()> {
-        while let Some(field) = form.next_field().await? {
-            let uuid_v4 = Uuid::new_v4().to_string();
-            let file_name = match field.file_name() {
-                Some(name) => {
-                    validate_file_name(name)?;
-                    format!("{uuid_v4}-{name}")
-                }
-                None => uuid_v4,
-            };
+        let field = form.next_field().await?.ok_or_else(|| {
+            Error::BadRequest("multipart upload must contain an image file".to_string())
+        })?;
+        let uuid_v4 = Uuid::new_v4().to_string();
+        let file_name = match field.file_name() {
+            Some(name) => {
+                validate_file_name(name)?;
+                format!("{uuid_v4}-{name}")
+            }
+            None => uuid_v4,
+        };
+        let bytes = field.bytes().await?;
+        let mime = detect_image_mime(&bytes).ok_or_else(|| {
+            Error::BadRequest(
+                "unsupported image format; use JPEG, PNG, WebP, AVIF, or GIF".to_string(),
+            )
+        })?;
 
-            about_me_service
-                .add_profile_picture(id, file_name, &field.bytes().await?)
-                .await?;
-        }
+        about_me_service
+            .add_profile_picture(id, file_name, Some(mime.to_string()), bytes.into())
+            .await?;
         Ok(())
     }
 }

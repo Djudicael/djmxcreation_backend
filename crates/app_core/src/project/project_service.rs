@@ -21,7 +21,8 @@ pub trait IProjectService {
         &self,
         id: Uuid,
         file_name: String,
-        file: &[u8],
+        mime_type: Option<String>,
+        file: Vec<u8>,
     ) -> Result<ContentView, Error>;
     async fn add_thumbnail_to_project(
         &self,
@@ -42,7 +43,11 @@ pub trait IProjectService {
         is_visible: bool,
     ) -> Result<ProjectsView, Error>;
     async fn add_spotlight(&self, project_id: Uuid) -> Result<SpotlightView, Error>;
-    async fn get_spotlight(&self, spotlight_id: Uuid) -> Result<SpotlightView, Error>;
-    async fn get_spotlights(&self) -> Result<Vec<SpotlightView>, Error>;
+    async fn get_spotlight(
+        &self,
+        spotlight_id: Uuid,
+        include_hidden: bool,
+    ) -> Result<SpotlightView, Error>;
+    async fn get_spotlights(&self, include_hidden: bool) -> Result<Vec<SpotlightView>, Error>;
     async fn delete_spotlight(&self, spotlight_id: Uuid) -> Result<(), Error>;
 }

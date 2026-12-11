@@ -5,6 +5,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
+use tracing::{error, warn};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ApiError {
@@ -43,21 +44,37 @@ impl IntoResponse for Error {
             Self::Forbidden => (StatusCode::FORBIDDEN, "administrator role required".into()),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            Self::UploadMultipartError(err) => {
+                let status = err.status();
+                warn!(status = %status, error = %err, "invalid multipart upload");
+                let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    "uploaded file exceeds the maximum allowed size".to_string()
+                } else {
+                    "invalid multipart upload".to_string()
+                };
+                (status, message)
+            }
             Self::ServiceError(ref err) => match err {
                 app_error::Error::EntityNotFound(msg)
                 | app_error::Error::ContentNotFoundButWasSave(msg) => {
                     (StatusCode::NOT_FOUND, msg.clone())
                 }
                 app_error::Error::InvalidInput(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
-                _ => (
+                _ => {
+                    error!(error = ?err, "request failed with service error");
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal server error".to_string(),
+                    )
+                }
+            },
+            Self::InternalServerError => {
+                error!("request failed with internal server error");
+                (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal server error".to_string(),
-                ),
-            },
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal server error".to_string(),
-            ),
+                )
+            }
         };
 
         (status, Json(ApiError::new(message))).into_response()

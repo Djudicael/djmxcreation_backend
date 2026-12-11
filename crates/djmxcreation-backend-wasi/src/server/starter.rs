@@ -8,8 +8,17 @@ use crate::{
     service::service_register::ServiceRegister,
 };
 use app_config::config::Config;
-use axum::{Router, extract::DefaultBodyLimit};
-use repository::config::{db::DatabaseConfig, storage::get_storage_client};
+use axum::{
+    Router,
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, header},
+    middleware::Next,
+    response::Response,
+};
+use repository::config::{
+    db::DatabaseConfig,
+    storage::{StorageClient, get_storage_client},
+};
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     trace::TraceLayer,
@@ -18,10 +27,7 @@ use tower_http::{
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::Context;
 #[cfg(not(target_arch = "wasm32"))]
-use axum::{
-    BoxError, Json, error_handling::HandleErrorLayer, extract::MatchedPath, extract::Request,
-    middleware::Next, response::Response, routing::get,
-};
+use axum::{BoxError, Json, error_handling::HandleErrorLayer, extract::MatchedPath, routing::get};
 #[cfg(not(target_arch = "wasm32"))]
 use hyper::StatusCode;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,7 +39,10 @@ use std::{future::ready, net::SocketAddr, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 use tower::ServiceBuilder;
 #[cfg(not(target_arch = "wasm32"))]
-use tracing::info;
+use tracing::{error, info, warn};
+
+/// Default maximum request body size for JSON and non-upload routes (1 MiB).
+const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 const HTTP_TIMEOUT_SECS: u64 = 30;
@@ -60,6 +69,21 @@ fn get_or_init_metrics() -> &'static PrometheusHandle {
     })
 }
 
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 async fn handle_timeout_error(err: BoxError) -> (StatusCode, Json<serde_json::Value>) {
     if err.is::<tower::timeout::error::Elapsed>() {
@@ -70,9 +94,10 @@ async fn handle_timeout_error(err: BoxError) -> (StatusCode, Json<serde_json::Va
             })),
         )
     } else {
+        error!(error = %err, "unhandled middleware error");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("unhandled internal error: {err}") })),
+            Json(json!({ "error": "internal server error" })),
         )
     }
 }
@@ -110,16 +135,23 @@ pub fn build_router() -> Router {
 
 /// Construct the same protected router with explicit configuration (also used by tests).
 pub fn build_router_with_auth(config: Config, auth: crate::auth::OidcVerifier) -> Router {
-    let client_db = DatabaseConfig::new(&config.database);
-    let storage_cfg = config.get_storage();
-    let bucket_name = storage_cfg.bucket.clone();
+    let storage_client =
+        get_storage_client(config.get_storage()).expect("failed to create storage client");
+    build_router_with_dependencies(config, storage_client, auth)
+}
 
-    let storage_client = get_storage_client(storage_cfg).expect("failed to create storage client");
+fn build_router_with_dependencies(
+    config: Config,
+    storage_client: StorageClient,
+    auth: crate::auth::OidcVerifier,
+) -> Router {
+    let client_db = Arc::new(DatabaseConfig::new(&config.database));
+    let bucket_name = config.storage.bucket.clone();
+    let auth = auth.with_db_cache(client_db.clone());
 
-    let service_register = ServiceRegister::new(Arc::new(client_db), storage_client, bucket_name);
+    let service_register = ServiceRegister::new(client_db, storage_client, bucket_name);
 
-    #[allow(unused_mut)]
-    let mut router = Router::new()
+    let protected = Router::new()
         .nest(
             "/api/home",
             crate::router::home_router::HomeRouter::new_router(service_register.clone()),
@@ -135,7 +167,22 @@ pub fn build_router_with_auth(config: Config, auth: crate::auth::OidcVerifier) -
         .nest(
             "/api/contact",
             ContactRouter::new_router(service_register.clone()),
-        )
+        );
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let protected = {
+        let handle = get_or_init_metrics();
+        protected.route("/metrics", get(move || ready(handle.render())))
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let protected = protected.route(
+        "/metrics",
+        axum::routing::get(|| async { "# no metrics available in wasi build\n" }),
+    );
+
+    #[allow(unused_mut)]
+    let mut router = protected
         .route_layer(axum::middleware::from_fn_with_state(
             auth,
             crate::auth::authenticate,
@@ -144,7 +191,8 @@ pub fn build_router_with_auth(config: Config, auth: crate::auth::OidcVerifier) -
         .merge(crate::router::media_router::maintenance_router(
             service_register.clone(),
         ))
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(DEFAULT_MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .layer(if config.cors_origins.is_empty() {
             CorsLayer::new()
@@ -159,10 +207,7 @@ pub fn build_router_with_auth(config: Config, auth: crate::auth::OidcVerifier) -
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let handle = get_or_init_metrics();
-
         router = router
-            .route("/metrics", get(move || ready(handle.render())))
             .layer(
                 ServiceBuilder::new()
                     .layer(HandleErrorLayer::new(handle_timeout_error))
@@ -171,30 +216,44 @@ pub fn build_router_with_auth(config: Config, auth: crate::auth::OidcVerifier) -
             .route_layer(axum::middleware::from_fn(track_metrics));
     }
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        router = router.route(
-            "/metrics",
-            axum::routing::get(|| async { "# no metrics available in wasi build\n" }),
-        );
-    }
-
     router
 }
 
-/// Run the axum server on a TCP listener with graceful shutdown (native only).
+/// Initialize configuration and storage once, then run the axum server on TCP (native only).
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn run_tcp(app: Router) -> anyhow::Result<()> {
+pub async fn run_server() -> anyhow::Result<()> {
     use repository::config::storage::ensure_bucket;
 
     let config = Config::from_env().context("failed to load configuration")?;
-    let storage_cfg = config.get_storage();
-    let bucket_name = storage_cfg.bucket.clone();
-    let storage_client = get_storage_client(storage_cfg).context("storage client")?;
-    let _ = ensure_bucket(&bucket_name, &storage_client).await;
+    let auth = crate::auth::OidcVerifier::new(
+        crate::auth::OidcConfig::from_env().context("failed to load OIDC configuration")?,
+    )
+    .context("failed to initialize OIDC verifier")?;
+    let storage_client = get_storage_client(config.get_storage()).context("storage client")?;
+    if let Err(err) = ensure_bucket(&config.storage.bucket, &storage_client).await {
+        warn!(
+            bucket = %config.storage.bucket,
+            error = ?err,
+            "failed to ensure storage bucket exists on startup"
+        );
+    }
 
+    let port = config.port.clone();
+    let app = build_router_with_dependencies(config, storage_client, auth);
+    serve_tcp(app, &port).await
+}
+
+/// Run a pre-built axum router on a TCP listener with graceful shutdown (native only).
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn run_tcp(app: Router) -> anyhow::Result<()> {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8081".to_string());
+    serve_tcp(app, &port).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn serve_tcp(app: Router, port: &str) -> anyhow::Result<()> {
     let bind_address = std::env::var("BIND_ADDRESS").unwrap_or_else(|_| "0.0.0.0".into());
-    let addr = format!("{bind_address}:{}", config.port);
+    let addr = format!("{bind_address}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("failed to bind to {addr}"))?;

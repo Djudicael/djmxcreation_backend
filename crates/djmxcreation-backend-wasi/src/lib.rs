@@ -20,6 +20,9 @@ wasip3::http::service::export!(HttpServer);
 struct HttpServer;
 
 #[cfg(target_arch = "wasm32")]
+static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
 impl wasip3::exports::http::handler::Guest for HttpServer {
     async fn handle(
         request: wasip3::http::types::Request,
@@ -30,6 +33,7 @@ impl wasip3::exports::http::handler::Guest for HttpServer {
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
             )
             .try_init();
-        app_http::handle(app_router(), request).await
+        let router = ROUTER.get_or_init(app_router).clone();
+        app_http::handle(router, request).await
     }
 }

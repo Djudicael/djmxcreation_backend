@@ -11,7 +11,7 @@ pub trait IStorageRepository {
         &self,
         bucket_name: &str,
         file_name: &str,
-        file: &[u8],
+        file: Vec<u8>,
     ) -> Result<(), Error>;
     async fn get_object_url(&self, bucket_name: &str, file_name: &str) -> Result<String, Error>;
     async fn remove_object(&self, bucket_name: &str, file_name: &str) -> Result<(), Error>;

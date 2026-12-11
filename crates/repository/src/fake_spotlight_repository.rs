@@ -16,11 +16,15 @@ impl ISpotlightRepository for FakeSpotlightRepository {
         unreachable!("spotlight is not used in these service tests")
     }
 
-    async fn get_spotlights(&self) -> Result<Vec<SpotlightDto>, Error> {
+    async fn get_spotlights(&self, _include_hidden: bool) -> Result<Vec<SpotlightDto>, Error> {
         unreachable!("spotlight is not used in these service tests")
     }
 
-    async fn get_spotlight(&self, _id: Uuid) -> Result<Option<SpotlightDto>, Error> {
+    async fn get_spotlight(
+        &self,
+        _id: Uuid,
+        _include_hidden: bool,
+    ) -> Result<Option<SpotlightDto>, Error> {
         unreachable!("spotlight is not used in these service tests")
     }
 

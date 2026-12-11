@@ -4,6 +4,7 @@ use app_core::dto::{
     project_dto::ProjectDto,
 };
 use app_core::project::project_service::IProjectService;
+use app_error::Error;
 use app_service::{about_me_service::AboutMeService, project_service::ProjectService};
 use repository::{
     fake_about_me_repository::create_about_me_repository,
@@ -76,8 +77,13 @@ fn add_profile_picture_uploads_under_about_prefix_and_removes_previous_photo() {
         create_storage_repository("https://cdn.example/about/new.png");
     let service = AboutMeService::new(about_me_repo, storage_repo, "bucket-a".to_string());
 
-    run(service.add_profile_picture(about_me_id, "new.png".to_string(), &new_bytes))
-        .expect("add_profile_picture should succeed");
+    run(service.add_profile_picture(
+        about_me_id,
+        "new.png".to_string(),
+        Some("image/png".to_string()),
+        new_bytes.clone(),
+    ))
+    .expect("add_profile_picture should succeed");
 
     assert_eq!(
         storage_probe.uploaded_files(),
@@ -160,8 +166,13 @@ fn add_project_uploads_using_bucket_prefixed_key_and_returns_resolved_url() {
         "portfolio-assets".to_string(),
     );
 
-    let result = run(service.add_project(project_id, "hero.png".to_string(), &[9_u8, 8, 7]))
-        .expect("add_project should succeed");
+    let result = run(service.add_project(
+        project_id,
+        "hero.png".to_string(),
+        Some("image/png".to_string()),
+        vec![9_u8, 8, 7],
+    ))
+    .expect("add_project should succeed");
     let view = serde_json::to_value(result).expect("content view should serialize");
 
     assert_eq!(
@@ -175,6 +186,42 @@ fn add_project_uploads_using_bucket_prefixed_key_and_returns_resolved_url() {
     assert_eq!(project_probe.added_content_requests().len(), 1);
     assert_eq!(view["mimeType"], "image/png");
     assert_eq!(view["url"], "https://cdn.example/portfolio-assets/hero.png");
+}
+
+#[test]
+fn missing_project_rejects_upload_thumbnail_and_delete_without_touching_storage() {
+    let project_id = Uuid::from_u128(99);
+    let content_id = Uuid::from_u128(100);
+    let (project_repo, _project_probe) = create_project_repository(None, None, None, None);
+    let (storage_repo, storage_probe) = create_storage_repository("https://cdn.example/unused");
+    let service = ProjectService::new(
+        project_repo,
+        storage_repo,
+        create_spotlight_repository(),
+        "portfolio-assets".to_string(),
+    );
+
+    assert!(matches!(
+        run(service.add_project(
+            project_id,
+            "orphan.png".to_string(),
+            Some("image/png".to_string()),
+            vec![1, 2, 3],
+        )),
+        Err(Error::EntityNotFound(_))
+    ));
+    assert!(
+        storage_probe.uploaded_files().is_empty(),
+        "must not upload to object storage when project does not exist"
+    );
+    assert!(matches!(
+        run(service.add_thumbnail_to_project(project_id, content_id)),
+        Err(Error::EntityNotFound(_))
+    ));
+    assert!(matches!(
+        run(service.delete_project(project_id)),
+        Err(Error::EntityNotFound(_))
+    ));
 }
 
 #[test]

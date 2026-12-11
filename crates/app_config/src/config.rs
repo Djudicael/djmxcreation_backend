@@ -18,20 +18,27 @@ impl Config {
     /// Load configuration from environment variables.
     ///
     /// Primary: `DATABASE_URL` env var.
-    /// Fallback: `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD` (for backward compat).
+    /// Fallback: explicit `PG_HOST`, `PG_DB`, `PG_USER`, `PG_PASSWORD` (and optional `PG_PORT`).
     pub fn from_env() -> Result<Self, ConfigError> {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = dotenvy::dotenv();
 
         // ── Database ────────────────────────────────────────────────────────
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
-            let host = env::var("PG_HOST").unwrap_or_else(|_| "localhost".into());
-            let port = env::var("PG_PORT").unwrap_or_else(|_| "5432".into());
-            let db = env::var("PG_DB").unwrap_or_else(|_| "portfolio".into());
-            let user = env::var("PG_USER").unwrap_or_else(|_| "postgres".into());
-            let password = env::var("PG_PASSWORD").unwrap_or_else(|_| "postgres".into());
-            format!("postgresql://{user}:{password}@{host}:{port}/{db}")
-        });
+        let database_url = match env::var("DATABASE_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                if env::var("PG_HOST").is_ok() {
+                    let host = required("PG_HOST")?;
+                    let port = env::var("PG_PORT").unwrap_or_else(|_| "5432".into());
+                    let db = required("PG_DB")?;
+                    let user = required("PG_USER")?;
+                    let password = required("PG_PASSWORD")?;
+                    format!("postgresql://{user}:{password}@{host}:{port}/{db}")
+                } else {
+                    return Err(ConfigError::Missing("DATABASE_URL"));
+                }
+            }
+        };
 
         let pg_max_con = env::var("PG_APP_MAX_CON")
             .ok()
@@ -80,5 +87,8 @@ impl Config {
 }
 
 fn required(key: &'static str) -> Result<String, ConfigError> {
-    env::var(key).map_err(|_| ConfigError::Missing(key))
+    env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ConfigError::Missing(key))
 }

@@ -63,6 +63,10 @@ impl IProjectRepository for FakeProjectRepository {
         unreachable!("create is not used in these service tests")
     }
 
+    async fn project_exists(&self, _id: Uuid) -> Result<bool, Error> {
+        Ok(self.state.project_by_id.is_some())
+    }
+
     async fn add_project_content(
         &self,
         project_id: Uuid,

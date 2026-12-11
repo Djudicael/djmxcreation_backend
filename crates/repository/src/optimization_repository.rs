@@ -69,6 +69,7 @@ impl OptimizationRepository {
             txn.query_params("UPDATE media_optimization SET status='processing',attempts=attempts+1,lease_token=$2,lease_until=NOW()+INTERVAL '5 minutes' WHERE media_id=$1", &[&id,&token]).await?;
             // Register every potential output BEFORE any upload. Deleted jobs can
             // therefore clean even an object whose PUT succeeded before a crash.
+            // Unused placeholders are pruned when the job completes or is skipped.
             txn.query_params("INSERT INTO media_asset(media_id,bucket,object_key,kind,target_width,mime_type) SELECT $1::uuid,$2,'optimized/v1/'||($1::uuid)::text||'/'||w::text||'.'||ext,'variant',w,mime FROM (VALUES(400),(800),(1600),(2560)) widths(w) CROSS JOIN (VALUES('jpg','image/jpeg'),('png','image/png'),('webp','image/webp')) formats(ext,mime) ON CONFLICT DO NOTHING", &[&id,&bucket]).await?;
             Ok(Some(OptimizationJob {id,token,step,bucket,key}))
         }).await.map_err(|e|to_error(e,None))
@@ -135,7 +136,21 @@ impl OptimizationRepository {
     ) -> Result<(), Error> {
         let status = if done { "ready" } else { "pending" };
         let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        conn.query_params("UPDATE media_optimization SET status=$3,step=step+1,attempts=0,lease_token=NULL,lease_until=NULL,next_attempt_at=NOW(),reason=NULL,original_width=$4,original_height=$5 WHERE media_id=$1 AND lease_token=$2 AND status='processing'", &[&job.id,&job.token,&status,&width,&height]).await.map_err(|e|to_error(e,None))?;
+        conn.with_transaction(async |txn| {
+            let rows = txn.query_params(
+                "UPDATE media_optimization SET status=$3,step=step+1,attempts=0,lease_token=NULL,lease_until=NULL,next_attempt_at=NOW(),reason=NULL,original_width=$4,original_height=$5 WHERE media_id=$1 AND lease_token=$2 AND status='processing' RETURNING media_id",
+                &[&job.id, &job.token, &status, &width, &height],
+            ).await?;
+            if done && !rows.into_rows().is_empty() {
+                txn.execute_params(
+                    "DELETE FROM media_asset WHERE media_id=$1 AND kind='variant' AND NOT ready",
+                    &[&job.id],
+                ).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| to_error(e, None))?;
         Ok(())
     }
 
@@ -143,7 +158,21 @@ impl OptimizationRepository {
         let status = if skip { "skipped" } else { "failed" };
         let reason: String = reason.chars().take(200).collect();
         let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
-        conn.query_params("UPDATE media_optimization SET status=$3,reason=$4,lease_token=NULL,lease_until=NULL,next_attempt_at=NOW()+INTERVAL '30 seconds'*attempts WHERE media_id=$1 AND lease_token=$2", &[&job.id,&job.token,&status,&reason]).await.map_err(|e|to_error(e,None))?;
+        conn.with_transaction(async |txn| {
+            let rows = txn.query_params(
+                "UPDATE media_optimization SET status=$3,reason=$4,lease_token=NULL,lease_until=NULL,next_attempt_at=NOW()+INTERVAL '30 seconds'*attempts WHERE media_id=$1 AND lease_token=$2 RETURNING media_id",
+                &[&job.id, &job.token, &status, &reason],
+            ).await?;
+            if skip && !rows.into_rows().is_empty() {
+                txn.execute_params(
+                    "DELETE FROM media_asset WHERE media_id=$1 AND kind='variant' AND NOT ready",
+                    &[&job.id],
+                ).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| to_error(e, None))?;
         Ok(())
     }
 
@@ -174,7 +203,7 @@ impl IMediaProcessing for OptimizationRepository {
         }
         let mut conn = self.db.connect().await.map_err(|e| to_error(e, None))?;
         let ids = json!(ids);
-        let rows=conn.query_params("SELECT j.media_id,j.status,j.reason,j.original_width,j.original_height,a.object_key,a.bucket,a.width,a.height,a.mime_type FROM media_optimization j LEFT JOIN media_asset a ON a.media_id=j.media_id AND a.kind='variant' AND a.ready AND j.status='ready' WHERE j.media_id::text IN (SELECT jsonb_array_elements_text($1)) ORDER BY a.width", &[&ids]).await.map_err(|e|to_error(e,None))?;
+        let rows=conn.query_params("SELECT j.media_id,j.status,j.reason,j.original_width,j.original_height,a.object_key,a.bucket,a.width,a.height,a.mime_type FROM media_optimization j LEFT JOIN media_asset a ON a.media_id=j.media_id AND a.kind='variant' AND a.ready AND j.status='ready' WHERE j.media_id IN (SELECT (jsonb_array_elements_text($1))::uuid) ORDER BY a.width", &[&ids]).await.map_err(|e|to_error(e,None))?;
         let mut result = HashMap::new();
         for row in rows.into_rows() {
             let id: Uuid = row.get_by_name("media_id").map_err(|e| to_error(e, None))?;

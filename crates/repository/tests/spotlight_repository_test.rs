@@ -1,5 +1,6 @@
 use app_core::dto::content_dto::ContentDto;
 use app_core::dto::metadata_dto::MetadataDto;
+use app_core::dto::project_dto::ProjectDto;
 use app_core::project::project_repository::IProjectRepository;
 use app_core::spotlight::spotlight_repository::ISpotlightRepository;
 use app_error::Error;
@@ -68,9 +69,29 @@ impl TestContext {
 async fn test_spotlight_crud_operations() {
     let ctx = TestContext::new().await;
 
+    // Newly created projects start hidden, so public spotlight queries must not expose them.
+    assert!(
+        ctx.repo
+            .get_spotlight(ctx.id, false)
+            .await
+            .expect("Failed to query public spotlight")
+            .is_none(),
+        "Hidden spotlighted project must not be returned to public callers"
+    );
+    assert!(
+        ctx.repo
+            .get_spotlights(false)
+            .await
+            .expect("Failed to list public spotlights")
+            .iter()
+            .all(|s| s.id != Some(ctx.id)),
+        "Hidden spotlighted project must not appear in public spotlight list"
+    );
+
+    // Admin queries (include_hidden = true) still see the draft spotlight.
     let spotlight = ctx
         .repo
-        .get_spotlight(ctx.id)
+        .get_spotlight(ctx.id, true)
         .await
         .expect("Failed to get spotlight")
         .expect("Spotlight should exist");
@@ -83,12 +104,41 @@ async fn test_spotlight_crud_operations() {
 
     let spotlights = ctx
         .repo
-        .get_spotlights()
+        .get_spotlights(true)
         .await
         .expect("Failed to get spotlights");
 
     assert_eq!(spotlights.len(), 1);
     assert_eq!(spotlights[0].id, spotlight.id);
+
+    // Once the project is published, public spotlight queries return it.
+    ctx.project_repo
+        .update_project_entity(
+            ctx.project_id,
+            &ProjectDto::new()
+                .id(Some(ctx.project_id))
+                .metadata(spotlight.metadata.clone())
+                .visible(true)
+                .adult(false),
+        )
+        .await
+        .expect("Failed to publish project");
+
+    assert!(
+        ctx.repo
+            .get_spotlight(ctx.id, false)
+            .await
+            .expect("Failed to query published spotlight")
+            .is_some()
+    );
+    assert!(
+        ctx.repo
+            .get_spotlights(false)
+            .await
+            .expect("Failed to list published spotlights")
+            .iter()
+            .any(|s| s.id == Some(ctx.id))
+    );
 
     ctx.repo
         .delete_spotlight(ctx.id)
@@ -97,7 +147,7 @@ async fn test_spotlight_crud_operations() {
 
     let deleted_spotlight = ctx
         .repo
-        .get_spotlight(ctx.id)
+        .get_spotlight(ctx.id, true)
         .await
         .expect("Failed to query spotlight");
 

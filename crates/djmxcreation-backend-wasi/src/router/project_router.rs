@@ -17,9 +17,9 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::{
-    error::error::ApiResult,
+    error::error::{ApiResult, Error},
     service::service_register::ServiceRegister,
-    validation::{validate_file_name, validate_pagination},
+    validation::{detect_media_mime, validate_file_name, validate_pagination},
 };
 
 /// Maximum allowed size for multipart file uploads (50 MB).
@@ -33,21 +33,37 @@ pub struct Params {
     content_id: Uuid,
 }
 
+fn default_page() -> i64 {
+    1
+}
+
+fn default_size() -> i64 {
+    10
+}
+
+fn default_visible() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
+#[serde(default)]
 pub struct PaginationQueryParams {
+    #[serde(default = "default_page")]
     pub page: i64,
+    #[serde(default = "default_size")]
     pub size: i64,
     pub adult: Option<bool>,
+    #[serde(default = "default_visible")]
     pub visible: bool,
 }
 
 impl Default for PaginationQueryParams {
     fn default() -> Self {
         Self {
-            page: 1,
-            size: 10,
+            page: default_page(),
+            size: default_size(),
             adult: None,
-            visible: true,
+            visible: default_visible(),
         }
     }
 }
@@ -108,7 +124,7 @@ impl ProjectRouter {
         Query(pagination): Query<PaginationQueryParams>,
     ) -> ApiResult<Json<ProjectsView>> {
         if !pagination.visible && admin.is_none() {
-            return Err(crate::error::error::Error::Forbidden);
+            return Err(Error::Forbidden);
         }
         validate_pagination(pagination.page, pagination.size)?;
         let projects = project_service
@@ -154,9 +170,23 @@ impl ProjectRouter {
                 warn!(error = ?e, "failed to read multipart field bytes");
                 e
             })?;
+            let mime = detect_media_mime(&bytes).ok_or_else(|| {
+                Error::BadRequest(
+                    "unsupported file format; use JPEG, PNG, WebP, AVIF, GIF, MP4, or WebM"
+                        .to_string(),
+                )
+            })?;
 
-            let content_view = project_service.add_project(id, file_name, &bytes).await?;
+            let content_view = project_service
+                .add_project(id, file_name, Some(mime.to_string()), bytes.into())
+                .await?;
             contents.push(content_view);
+        }
+
+        if contents.is_empty() {
+            return Err(Error::BadRequest(
+                "multipart upload must contain at least one file".to_string(),
+            ));
         }
 
         Ok(Json(contents))
@@ -180,9 +210,7 @@ impl ProjectRouter {
     ) -> ApiResult<Json<ProjectView>> {
         let project = project_service.find_project(id).await?;
         if !project.visible && admin.is_none() {
-            return Err(crate::error::error::Error::NotFound(
-                "project not found".into(),
-            ));
+            return Err(Error::NotFound("project not found".into()));
         }
         Ok(Json(project))
     }
@@ -217,16 +245,20 @@ impl ProjectRouter {
 
     pub async fn get_spotlights(
         Extension(project_service): Extension<DynIProjectService>,
+        admin: Option<Extension<crate::auth::AdminIdentity>>,
     ) -> ApiResult<Json<Vec<SpotlightView>>> {
-        let spotlights = project_service.get_spotlights().await?;
+        let spotlights = project_service.get_spotlights(admin.is_some()).await?;
         Ok(Json(spotlights))
     }
 
     pub async fn get_spotlight(
         Extension(project_service): Extension<DynIProjectService>,
+        admin: Option<Extension<crate::auth::AdminIdentity>>,
         Path(spotlight_id): Path<Uuid>,
     ) -> ApiResult<Json<SpotlightView>> {
-        let spotlight = project_service.get_spotlight(spotlight_id).await?;
+        let spotlight = project_service
+            .get_spotlight(spotlight_id, admin.is_some())
+            .await?;
         Ok(Json(spotlight))
     }
 
