@@ -1,31 +1,34 @@
-version: '3.9'
-
 services:
   backend_rustfs:
     image: rustfs/rustfs:latest
     restart: always
     networks:
-    - my-network
+      - my-network
     container_name: backend_rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: "${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY}"
+      RUSTFS_SECRET_KEY: "${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY}"
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
       - rustfs_data:/data
       - rustfs_logs:/logs
+
   backend_postgres:
     # PostgreSQL 18+ with OpenSSL 3.5+ supports TLS 1.3 post-quantum key exchange
     # via ssl_groups = 'X25519MLKEM768:X25519:prime256v1' when TLS certificates are mounted.
     image: postgres:18
     hostname: postgres
     networks:
-    - my-network
+      - my-network
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: customer
+      POSTGRES_USER: "${PG_USER:?Set PG_USER}"
+      POSTGRES_PASSWORD: "${PG_PASSWORD:?Set PG_PASSWORD}"
+      POSTGRES_DB: "${PG_DB:-portfolio}"
     ports:
       - "5432:5432"
+
   djmxcreation-backend-axum:
     build:
       context: ../..
@@ -33,19 +36,19 @@ services:
     networks:
       - my-network
     ports:
-      - '8080:8080'
+      - "8080:8080"
     environment:
       PG_HOST: "postgres"
-      PG_DB: "customer"
-      PG_USER: "postgres"
-      PG_PASSWORD: "postgres"
-      PG_APP_MAX_CON: 5
-      STORAGE_ENDPOINT: "http://backend_rustfs:9000"
-      PORT: "8080"
-      STORAGE_ACCESS_KEY: "rustfsadmin"
-      STORAGE_SECRET_KEY: "rustfsadmin"
-      STORAGE_REGION: "us-east-1"
-      STORAGE_BUCKET: "portfolio"
+      PG_DB: "${PG_DB:-portfolio}"
+      PG_USER: "${PG_USER:?Set PG_USER}"
+      PG_PASSWORD: "${PG_PASSWORD:?Set PG_PASSWORD}"
+      PG_APP_MAX_CON: "${PG_APP_MAX_CON:-5}"
+      STORAGE_ENDPOINT: "${STORAGE_ENDPOINT:-http://backend_rustfs:9000}"
+      PORT: "${PORT:-8080}"
+      STORAGE_ACCESS_KEY: "${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY}"
+      STORAGE_SECRET_KEY: "${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY}"
+      STORAGE_REGION: "${STORAGE_REGION:-us-east-1}"
+      STORAGE_BUCKET: "${STORAGE_BUCKET:-portfolio}"
       OIDC_ISSUER: "${OIDC_ISSUER:?Set the public HTTPS Hub realm issuer}"
       OIDC_AUDIENCE: "${OIDC_AUDIENCE:-portfolio-api}"
       OIDC_ADMIN_CLIENT_ID: "${OIDC_ADMIN_CLIENT_ID:-portfolio}"
