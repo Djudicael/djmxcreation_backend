@@ -26,20 +26,20 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-app-error = { path = "crates/app-error", version = "0.2.0" }
-app-http = { path = "crates/app-http", version = "0.2.0" }
-app_config = { path = "crates/app_config", version = "0.2.0" }
-app_core = { path = "crates/app_core", version = "0.2.0" }
-app-service = { path = "crates/app-service", version = "0.2.0" }
-migration = { path = "crates/migration", version = "0.2.0" }
-repository = { path = "crates/repository", version = "0.2.0" }
-test-util = { path = "crates/test-util", version = "0.2.0" }
+app-error = { path = "crates/app-error", version = "0.2.1" }
+app-http = { path = "crates/app-http", version = "0.2.1" }
+app_config = { path = "crates/app_config", version = "0.2.1" }
+app_core = { path = "crates/app_core", version = "0.2.1" }
+app-service = { path = "crates/app-service", version = "0.2.1" }
+migration = { path = "crates/migration", version = "0.2.1" }
+repository = { path = "crates/repository", version = "0.2.1" }
+test-util = { path = "crates/test-util", version = "0.2.1" }
 
 # WASI 0.3 (P3 async HTTP, clocks, sockets on wasm32-wasip3)
 # Keep in sync with the wasip3 version resolved by wasi-pg-client.
@@ -96,7 +96,7 @@ jsonwebtoken = { version = "12.0", default-features = false, features = [
     "rust_crypto",
 ] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.157" }
+serde_json = "1.0.157"
 sha2 = "0.11.1"
 thiserror = "2.0.21"
 tracing = "0.1.44"

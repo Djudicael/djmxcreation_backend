@@ -71,14 +71,14 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-error"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "app-http"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "futures-concurrency",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "app-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-error",
  "app_core",
@@ -107,14 +107,14 @@ dependencies = [
 
 [[package]]
 name = "app_config"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dotenvy",
 ]
 
 [[package]]
 name = "app_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-error",
  "async-trait",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "dev-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "app_config",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "djmxcreation-backend-wasi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "app-error",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "djmxcreation-frontend-wasi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-http",
  "axum",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "djmxcreation-media-worker"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-error",
  "app-http",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "tokio",
@@ -3285,7 +3285,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repository"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-error",
  "app-http",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "test-util"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "app-error",
  "app_config",
