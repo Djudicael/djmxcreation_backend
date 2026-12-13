@@ -21,7 +21,7 @@
     "esbuild": "^0.28.2",
     "keycloak-js": "^26.2.5",
     "lit-html": "^3.3.3",
-    "quill": "2.0.2"
+    "quill": "2.0.3"
   },
   "overrides": {
     "minimatch": "^11.0.11"
